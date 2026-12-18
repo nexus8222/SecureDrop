@@ -153,9 +153,29 @@ export const api = {
       body: JSON.stringify({ text, sender_name: senderName || null }),
     }),
 
-  // Directional Clipboard Push & Notes
+  // Directional Clipboard Push & Network Shared Clipboard
+  listClipboard: () => fetchJson<{ items: ClipboardItem[] }>('/api/clipboard'),
+  createClipboard: (data: {
+    text: string;
+    expires_seconds?: number;
+    password?: string;
+    share_mode: 'public' | 'group' | 'direct';
+    group_id?: string;
+    recipient_usernames?: string[];
+  }) =>
+    fetchJson<{
+      ok: boolean;
+      clipboard_id: string;
+      token: string;
+      pin: string;
+      text: string;
+      item: ClipboardItem;
+    }>('/api/clipboard', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   pushClipboard: (text: string, targetDeviceId?: string, targetUsername?: string) =>
-    fetchJson<{ ok: boolean; id: string }>('/api/clipboard/push', {
+    fetchJson<{ ok: boolean; id: string; item?: ClipboardItem }>('/api/clipboard/push', {
       method: 'POST',
       body: JSON.stringify({ text, target_device_id: targetDeviceId, target_username: targetUsername }),
     }),
@@ -197,3 +217,29 @@ export const api = {
   adminGetAuditLogs: (page = 1, limit = 25) => fetchJson<any>(`/api/history?page=${page}&limit=${limit}`),
   adminGetNodePulls: (page = 1, limit = 25) => fetchJson<any>(`/api/jobs?page=${page}&limit=${limit}`),
 };
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for non-HTTPS LAN IPs
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
