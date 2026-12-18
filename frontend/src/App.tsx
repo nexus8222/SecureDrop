@@ -219,7 +219,7 @@ export const App: React.FC = () => {
           {activeTab === 'shares' && <HostedSharesTerminal auth={auth} />}
           {activeTab === 'rooms' && <LiveRoomsTerminal auth={auth} />}
           {activeTab === 'radar' && <RadarChatTerminal auth={auth} />}
-          {activeTab === 'clipboard' && <ClipboardTerminal />}
+          {activeTab === 'clipboard' && <ClipboardTerminal auth={auth} />}
           {activeTab === 'gallery' && <MediaGalleryTerminal />}
           {activeTab === 'admin' && <AdminCockpit />}
         </main>
