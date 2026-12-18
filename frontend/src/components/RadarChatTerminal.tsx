@@ -14,7 +14,7 @@ import {
   User,
   Check,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, copyTextToClipboard } from '../api';
 import { PeerDevice, ChatMessage, AuthStatus } from '../types';
 import { OneToOneChatModal } from './OneToOneChatModal';
 
@@ -31,6 +31,7 @@ export const RadarChatTerminal: React.FC<RadarChatProps> = ({ auth }) => {
   // Clipboard Push State
   const [pushTargetDevice, setPushTargetDevice] = useState<PeerDevice | null>(null);
   const [pushText, setPushText] = useState('');
+  const [incomingClipAlert, setIncomingClipAlert] = useState<{ from: string; text: string } | null>(null);
 
   // SAS Pairing Handshake State
   const [pairingDevice, setPairingDevice] = useState<PeerDevice | null>(null);
@@ -93,8 +94,11 @@ export const RadarChatTerminal: React.FC<RadarChatProps> = ({ auth }) => {
             setPairingPin(data.pin);
             setPairingRequestId(data.request_id);
           } else if (data.type === 'clipboard_pushed') {
-            // Target received clipboard item
-            alert(`Clipboard received from ${data.from}: "${data.text.slice(0, 50)}..."`);
+            const targetUname = data.target_username?.toLowerCase();
+            const myUname = auth?.user?.username?.toLowerCase();
+            if (!targetUname || (myUname && targetUname === myUname)) {
+              setIncomingClipAlert({ from: data.from || 'LAN Peer', text: data.text || '' });
+            }
           }
         } catch {}
       };
@@ -239,6 +243,34 @@ export const RadarChatTerminal: React.FC<RadarChatProps> = ({ auth }) => {
               </button>
             </div>
           </div>
+
+          {/* Non-blocking Incoming Clipboard Banner */}
+          {incomingClipAlert && (
+            <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="truncate">
+                <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                  Clipboard from {incomingClipAlert.from}:
+                </span>{' '}
+                <span className="font-mono text-surface-800 dark:text-surface-200">
+                  {incomingClipAlert.text.slice(0, 100)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => copyTextToClipboard(incomingClipAlert.text)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
+                >
+                  Copy
+                </button>
+                <button
+                  onClick={() => setIncomingClipAlert(null)}
+                  className="px-2 py-1 rounded-lg border border-surface-300 dark:border-surface-700"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Active Peers Grid */}
           {loading ? (

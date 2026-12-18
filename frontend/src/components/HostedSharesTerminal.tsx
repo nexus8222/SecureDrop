@@ -12,7 +12,7 @@ import {
   Eye,
   X,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, copyTextToClipboard } from '../api';
 import { ShareItem, AuthStatus } from '../types';
 
 interface HostedSharesProps {
@@ -156,7 +156,7 @@ export const HostedSharesTerminal: React.FC<HostedSharesProps> = ({ auth }) => {
                       <QrCode size={14} />
                     </button>
                     <button
-                      onClick={() => navigator.clipboard.writeText(`${window.location.origin}/share/${share.token}`)}
+                      onClick={() => copyTextToClipboard(`${window.location.origin}/share/${share.token}`)}
                       className="p-1.5 rounded-lg border border-surface-300 dark:border-surface-700 hover:bg-surface-200 dark:hover:bg-surface-800 text-surface-600 dark:text-surface-400"
                       title="Copy Share Link"
                     >
