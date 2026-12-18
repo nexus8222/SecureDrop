@@ -39,6 +39,7 @@ export interface ShareItem {
   created_at: number;
   expires_at?: number | null;
   status: string;
+  locked?: boolean;
   downloads: number;
   max_downloads?: number;
   is_owner?: boolean;
@@ -48,6 +49,14 @@ export interface ShareItem {
   total_size?: number;
   stored_size?: number;
   files?: FileItem[];
+  clipboard?: {
+    id: string;
+    text: string;
+    char_count: number;
+    line_count: number;
+    created_at: number;
+    expires_at?: number | null;
+  } | null;
   meta?: Record<string, any>;
 }
 
@@ -118,6 +127,17 @@ export interface ClipboardItem {
   text: string;
   created_at: number;
   expires_at?: number | null;
+  owner_user_id?: string | null;
+  sender_name?: string;
+  share_mode?: 'public' | 'group' | 'direct';
+  group_id?: string | null;
+  group_name?: string | null;
+  target_usernames?: string[];
+  share_token?: string | null;
+  pin?: string | null;
+  is_owner?: boolean;
+  can_delete?: boolean;
+  requires_password?: boolean;
 }
 
 export interface DirectShareInboxItem {
