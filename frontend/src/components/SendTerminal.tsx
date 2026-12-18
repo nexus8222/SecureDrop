@@ -18,9 +18,9 @@ import {
   FileText,
   AlertCircle,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, copyTextToClipboard } from '../api';
 import { AuthStatus, GroupItem } from '../types';
-import { generateAesKey, encryptChunk, sha256Hex } from '../crypto';
+import { generateAesKey, encryptChunk, sha256Hex, hasSubtleCrypto } from '../crypto';
 
 const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB
 
@@ -39,9 +39,13 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
   const [e2eeEnabled, setE2eeEnabled] = useState(true);
 
   // Sharing Mode: public / group / direct_users
+  const isLoggedIn = Boolean(auth?.authenticated);
   const [shareTargetMode, setShareTargetMode] = useState<'public' | 'group' | 'direct_users'>('public');
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const [showQuickGroup, setShowQuickGroup] = useState(false);
+  const [quickGroupName, setQuickGroupName] = useState('');
+  const [quickGroupMembers, setQuickGroupMembers] = useState('');
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [userSearchResults, setUserSearchResults] = useState<any[]>([]);
   const [selectedUsernames, setSelectedUsernames] = useState<string[]>([]);
@@ -171,7 +175,8 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
     try {
       let rawKeyB64: string | undefined = undefined;
       let cryptoKey: CryptoKey | null = null;
-      if (e2eeEnabled) {
+      const useClientCrypto = e2eeEnabled && hasSubtleCrypto;
+      if (useClientCrypto) {
         const keyGen = await generateAesKey();
         cryptoKey = keyGen.key;
         rawKeyB64 = keyGen.rawBase64;
@@ -188,7 +193,7 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
         delete_after_download: deleteAfter,
         max_downloads: maxDownloads || 0,
         meta: {
-          encryption_mode: e2eeEnabled ? 'browser-aes-gcm' : 'server-aes-gcm-compat',
+          encryption_mode: useClientCrypto ? 'browser-aes-gcm' : 'server-aes-gcm-compat',
           file_count: files.length,
           total_bytes: totalSize,
         },
@@ -229,6 +234,13 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
         totalBytes: totalSize,
       };
       localStorage.setItem(`sd_active_upload_${userScope}`, JSON.stringify(shareStateObj));
+      try {
+        const existingRaw = localStorage.getItem(`sd_tokens_${userScope}`);
+        const existingList: string[] = existingRaw ? JSON.parse(existingRaw) : [];
+        if (!existingList.includes(token)) {
+          localStorage.setItem(`sd_tokens_${userScope}`, JSON.stringify([token, ...existingList].slice(0, 50)));
+        }
+      } catch {}
 
       // 3. Register each file and upload chunks
       let totalBytesUploaded = 0;
@@ -428,7 +440,7 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
                 {activeShareData.pin}
               </span>
               <button
-                onClick={() => navigator.clipboard.writeText(activeShareData.pin)}
+                onClick={() => copyTextToClipboard(activeShareData.pin)}
                 className="mt-1 flex items-center gap-1.5 text-xs text-surface-600 dark:text-surface-400 hover:text-surface-900 dark:hover:text-surface-100"
               >
                 <Copy size={13} /> Copy PIN
@@ -446,7 +458,7 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
                   className="flex-1 px-3 py-1.5 rounded border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 text-xs font-mono select-all"
                 />
                 <button
-                  onClick={() => navigator.clipboard.writeText(activeShareData.shareUrl)}
+                  onClick={() => copyTextToClipboard(activeShareData.shareUrl)}
                   className="p-2 rounded border border-surface-200 dark:border-surface-800 hover:bg-surface-100 dark:hover:bg-surface-800 text-surface-700 dark:text-surface-300"
                   title="Copy link"
                 >
@@ -611,7 +623,7 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
               <label className="block text-xs font-medium text-surface-600 dark:text-surface-400 mb-1">
                 Distribution Target
               </label>
-              <div className="grid grid-cols-3 gap-1 p-1 bg-surface-100 dark:bg-surface-800 rounded-lg text-xs">
+              <div className={`grid gap-1 p-1 bg-surface-100 dark:bg-surface-800 rounded-lg text-xs ${isLoggedIn ? 'grid-cols-3' : 'grid-cols-1'}`}>
                 <button
                   type="button"
                   onClick={() => setShareTargetMode('public')}
@@ -623,33 +635,47 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
                 >
                   Public PIN
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShareTargetMode('group')}
-                  className={`py-1 rounded font-medium ${
-                    shareTargetMode === 'group'
-                      ? 'bg-white dark:bg-surface-900 shadow-sm text-surface-900 dark:text-surface-100'
-                      : 'text-surface-500 hover:text-surface-900'
-                  }`}
-                >
-                  Group
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShareTargetMode('direct_users')}
-                  className={`py-1 rounded font-medium ${
-                    shareTargetMode === 'direct_users'
-                      ? 'bg-white dark:bg-surface-900 shadow-sm text-surface-900 dark:text-surface-100'
-                      : 'text-surface-500 hover:text-surface-900'
-                  }`}
-                >
-                  Direct Users
-                </button>
+                {isLoggedIn && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShareTargetMode('group')}
+                      className={`py-1 rounded font-medium ${
+                        shareTargetMode === 'group'
+                          ? 'bg-white dark:bg-surface-900 shadow-sm text-surface-900 dark:text-surface-100'
+                          : 'text-surface-500 hover:text-surface-900'
+                      }`}
+                    >
+                      Group
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShareTargetMode('direct_users')}
+                      className={`py-1 rounded font-medium ${
+                        shareTargetMode === 'direct_users'
+                          ? 'bg-white dark:bg-surface-900 shadow-sm text-surface-900 dark:text-surface-100'
+                          : 'text-surface-500 hover:text-surface-900'
+                      }`}
+                    >
+                      Direct Users
+                    </button>
+                  </>
+                )}
               </div>
 
-              {/* Group dropdown */}
-              {shareTargetMode === 'group' && (
-                <div className="mt-2">
+              {/* Group dropdown + inline creation */}
+              {isLoggedIn && shareTargetMode === 'group' && (
+                <div className="mt-2 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-surface-500">Target Group</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickGroup(!showQuickGroup)}
+                      className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-medium"
+                    >
+                      {showQuickGroup ? 'Close' : '+ New Group'}
+                    </button>
+                  </div>
                   <select
                     value={selectedGroupId}
                     onChange={(e) => setSelectedGroupId(e.target.value)}
@@ -662,11 +688,52 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({ auth }) => {
                       </option>
                     ))}
                   </select>
+                  {(showQuickGroup || groups.length === 0) && (
+                    <div className="p-2.5 rounded-lg border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 space-y-1.5">
+                      <input
+                        type="text"
+                        placeholder="Group name"
+                        value={quickGroupName}
+                        onChange={(e) => setQuickGroupName(e.target.value)}
+                        className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Member usernames (comma-separated)"
+                        value={quickGroupMembers}
+                        onChange={(e) => setQuickGroupMembers(e.target.value)}
+                        className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!quickGroupName.trim()) return;
+                          try {
+                            const gres = await api.createGroup(quickGroupName.trim());
+                            for (const m of quickGroupMembers.split(',').map((s) => s.trim()).filter(Boolean)) {
+                              try { await api.addGroupMember(gres.group_id, m); } catch {}
+                            }
+                            const refreshed = await api.listGroups();
+                            setGroups(refreshed.groups || []);
+                            setSelectedGroupId(gres.group_id);
+                            setQuickGroupName('');
+                            setQuickGroupMembers('');
+                            setShowQuickGroup(false);
+                          } catch (err: any) {
+                            alert(err.message || 'Group creation failed');
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold"
+                      >
+                        Create & Select
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Direct user search with multi-select */}
-              {shareTargetMode === 'direct_users' && (
+              {isLoggedIn && shareTargetMode === 'direct_users' && (
                 <div className="mt-2 space-y-2">
                   <input
                     type="text"
