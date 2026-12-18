@@ -30,6 +30,7 @@ import requests
 import uvicorn
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -429,6 +430,20 @@ class Database:
             except Exception:
                 pass
 
+            for col_sql in (
+                "ALTER TABLE clipboard_items ADD COLUMN owner_user_id TEXT",
+                "ALTER TABLE clipboard_items ADD COLUMN sender_name TEXT",
+                "ALTER TABLE clipboard_items ADD COLUMN share_mode TEXT DEFAULT 'public'",
+                "ALTER TABLE clipboard_items ADD COLUMN group_id TEXT",
+                "ALTER TABLE clipboard_items ADD COLUMN target_usernames_json TEXT DEFAULT '[]'",
+                "ALTER TABLE clipboard_items ADD COLUMN share_token TEXT",
+                "ALTER TABLE clipboard_items ADD COLUMN pin TEXT",
+            ):
+                try:
+                    con.execute(col_sql)
+                except Exception:
+                    pass
+
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_file_id ON chunks(file_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_files_share_token ON files(share_token)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_shares_owner ON shares(owner_user_id)")
@@ -438,6 +453,7 @@ class Database:
             con.execute("CREATE INDEX IF NOT EXISTS idx_direct_shares_group ON direct_shares(group_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_room_items_room ON room_items(room_id)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_chat_channel ON chat_messages(channel, created_at)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_created ON clipboard_items(created_at DESC)")
             con.commit()
 
             curr_name = self.get_setting("device_name")
@@ -547,13 +563,21 @@ class WSManager:
             if ws in self.clients:
                 self.clients[ws]["subscribed_tokens"].add(token)
 
-    async def broadcast(self, message: Dict[str, Any], admin_only: bool = False, token: Optional[str] = None) -> None:
+    async def broadcast(
+        self,
+        message: Dict[str, Any],
+        admin_only: bool = False,
+        token: Optional[str] = None,
+        target_user_ids: Optional[set] = None,
+    ) -> None:
         dead: List[WebSocket] = []
         async with self.lock:
             for ws, meta in list(self.clients.items()):
                 if admin_only and not meta.get("is_admin"):
                     continue
                 if token and not meta.get("is_admin") and token not in meta.get("subscribed_tokens", set()):
+                    continue
+                if target_user_ids is not None and meta.get("user_id") not in target_user_ids:
                     continue
                 try:
                     await ws.send_json(message)
@@ -925,6 +949,9 @@ class ClipboardCreate(BaseModel):
     text: str
     expires_seconds: Optional[int] = 3600
     password: Optional[str] = None
+    share_mode: str = "public"  # "public", "group", "direct"
+    group_id: Optional[str] = None
+    recipient_usernames: List[str] = Field(default_factory=list)
 
 
 class AuthLogin(BaseModel):
@@ -1074,6 +1101,22 @@ def get_or_create_guest_profile(guest_id: Optional[str]) -> Tuple[str, str]:
 
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_exception_handler(request: Request, exc: RequestValidationError):
+    clean_errors = []
+    for err in exc.errors():
+        safe_err = {}
+        for k, v in err.items():
+            if isinstance(v, bytes):
+                safe_err[k] = f"<binary {len(v)} bytes>"
+            else:
+                safe_err[k] = v
+        clean_errors.append(safe_err)
+    return JSONResponse(status_code=422, content={"detail": clean_errors})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$",
@@ -1960,6 +2003,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             user_id = urow["id"]
             if urow["role"] == "admin":
                 is_admin = True
+    if not user_id:
+        user_id = ws.cookies.get("securedrop_guest_id")
 
     await ws_manager.connect(ws, is_admin=is_admin, user_id=user_id)
     try:
@@ -2502,19 +2547,21 @@ async def upload_plain_chunk_server_encrypted(token: str, file_id: str, chunk_in
 async def list_shares(request: Request, tokens: Optional[str] = None) -> Dict[str, Any]:
     user = get_current_user(request)
     admin = is_admin_request(request)
+    guest_id = request.cookies.get("securedrop_guest_id")
+    owner_id = user["id"] if user else guest_id
 
     client_tokens = [t.strip() for t in (tokens or "").split(",") if t.strip() and len(t.strip()) <= 32]
 
     if admin and not tokens:
         rows = db.all("SELECT * FROM shares ORDER BY created_at DESC LIMIT 100")
-    elif user and client_tokens:
+    elif owner_id and client_tokens:
         placeholders = ",".join("?" for _ in client_tokens)
         rows = db.all(
             f"SELECT * FROM shares WHERE (owner_user_id=? OR token IN ({placeholders})) ORDER BY created_at DESC LIMIT 100",
-            (user["id"], *client_tokens)
+            (owner_id, *client_tokens)
         )
-    elif user:
-        rows = db.all("SELECT * FROM shares WHERE owner_user_id=? ORDER BY created_at DESC LIMIT 100", (user["id"],))
+    elif owner_id:
+        rows = db.all("SELECT * FROM shares WHERE owner_user_id=? ORDER BY created_at DESC LIMIT 100", (owner_id,))
     elif client_tokens:
         placeholders = ",".join("?" for _ in client_tokens)
         rows = db.all(f"SELECT * FROM shares WHERE token IN ({placeholders}) ORDER BY created_at DESC LIMIT 100", (*client_tokens,))
@@ -2529,7 +2576,7 @@ async def list_shares(request: Request, tokens: Optional[str] = None) -> Dict[st
         d["file_count"] = files["c"] if files else 0
         d["total_size"] = files["s"] if files else 0
         d["stored_size"] = chunks["s"] if chunks else 0
-        is_owner = bool((user and r["owner_user_id"] == user["id"]) or (r["token"] in client_tokens))
+        is_owner = bool((owner_id and r["owner_user_id"] == owner_id) or (r["token"] in client_tokens))
         d["is_owner"] = is_owner
         d["can_delete"] = is_owner or admin
         d["admin_audit_only"] = bool(admin and not is_owner)
@@ -2699,44 +2746,62 @@ async def search_users(q: str = Query("", min_length=1), request: Request = None
 @app.post("/api/shares/direct")
 async def create_direct_share(data: DirectShareCreate, request: Request) -> Dict[str, Any]:
     user = get_current_user(request)
-    sender_id = user["id"] if user else (request.cookies.get("securedrop_guest_id") or "gst_guest")
-    sender_name = user["display_name"] if user else "Guest"
+    if not user:
+        raise HTTPException(401, "Login required for group or direct sharing")
+    sender_id = user["id"]
+    sender_name = user["display_name"] or user["username"]
 
     share = db.one("SELECT * FROM shares WHERE token=?", (data.share_token,))
     if not share:
         raise HTTPException(404, "Share not found")
 
     recipients_created = 0
+    target_user_ids = set()
     if data.group_id:
+        grp = db.one("SELECT * FROM groups WHERE id=?", (data.group_id,))
+        if not grp:
+            raise HTTPException(404, "Group not found")
+        if user["role"] != "admin":
+            is_mem = db.one("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (data.group_id, sender_id))
+            if not is_mem:
+                raise HTTPException(403, "You are not a member of this group")
         group_members = db.all("SELECT user_id FROM group_members WHERE group_id=?", (data.group_id,))
         for gm in group_members:
-            if gm["user_id"] != sender_id:
+            uid = gm["user_id"]
+            if uid != sender_id and uid not in target_user_ids:
                 ds_id = "ds_" + b64url(secrets.token_bytes(8))
                 db.execute(
                     "INSERT INTO direct_shares(id, share_token, sender_id, recipient_id, group_id, status, created_at) VALUES(?,?,?,?,?,?,?)",
-                    (ds_id, data.share_token, sender_id, gm["user_id"], data.group_id, "pending", now()),
+                    (ds_id, data.share_token, sender_id, uid, data.group_id, "pending", now()),
                 )
+                target_user_ids.add(uid)
                 recipients_created += 1
 
     for uname in data.recipient_usernames:
-        u = db.one("SELECT id FROM users WHERE LOWER(username)=LOWER(?)", (uname.strip(),))
-        if u and u["id"] != sender_id:
+        u = db.one("SELECT id FROM users WHERE LOWER(username)=LOWER(?) AND status='active'", (uname.strip(),))
+        if u and u["id"] != sender_id and u["id"] not in target_user_ids:
             ds_id = "ds_" + b64url(secrets.token_bytes(8))
             db.execute(
                 "INSERT INTO direct_shares(id, share_token, sender_id, recipient_id, group_id, status, created_at) VALUES(?,?,?,?,?,?,?)",
                 (ds_id, data.share_token, sender_id, u["id"], None, "pending", now()),
             )
+            target_user_ids.add(u["id"])
             recipients_created += 1
 
-    await ws_manager.broadcast({
-        "type": "direct_share_received",
-        "share_token": data.share_token,
-        "title": share["title"],
-        "pin": share["pin"],
-        "sender_name": sender_name,
-        "group_id": data.group_id,
-        "recipients": data.recipient_usernames,
-    })
+    if target_user_ids:
+        await ws_manager.broadcast(
+            {
+                "type": "direct_share_received",
+                "share_token": data.share_token,
+                "title": share["title"],
+                "pin": share["pin"],
+                "mode": share["mode"],
+                "sender_name": sender_name,
+                "group_id": data.group_id,
+                "recipients": data.recipient_usernames,
+            },
+            target_user_ids=target_user_ids,
+        )
 
     return {"ok": True, "recipients_count": recipients_created}
 
@@ -2900,23 +2965,97 @@ async def post_chat_message(channel: str, data: ChatMessageCreate, request: Requ
     return {"ok": True, "message": msg_obj}
 
 
+def _resolve_actor(request: Request) -> Tuple[str, str, bool, Optional[Dict[str, Any]]]:
+    user = get_current_user(request)
+    if user:
+        return user["id"], (user.get("display_name") or user["username"]), True, user
+    existing_id = request.cookies.get("securedrop_guest_id") or request.headers.get("x-guest-id")
+    guest_id, goofy_name = get_or_create_guest_profile(existing_id)
+    return guest_id, goofy_name, False, None
+
+
+def _build_clipboard_dict(row: sqlite3.Row, actor_id: str, is_admin: bool, group_map: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    d = row_to_dict(row) or {}
+    try:
+        target_usernames = json.loads(d.get("target_usernames_json") or "[]")
+    except Exception:
+        target_usernames = []
+    gid = d.get("group_id")
+    gname = None
+    if gid:
+        if group_map and gid in group_map:
+            gname = group_map[gid]
+        else:
+            grow = db.one("SELECT name FROM groups WHERE id=?", (gid,))
+            gname = grow["name"] if grow else None
+    is_owner = bool(actor_id and d.get("owner_user_id") == actor_id)
+    return {
+        "id": d["id"],
+        "text": d["text"],
+        "created_at": d["created_at"],
+        "expires_at": d.get("expires_at"),
+        "owner_user_id": d.get("owner_user_id"),
+        "sender_name": d.get("sender_name") or "LAN Peer",
+        "share_mode": d.get("share_mode") or "public",
+        "group_id": gid,
+        "group_name": gname,
+        "target_usernames": target_usernames,
+        "share_token": d.get("share_token"),
+        "pin": d.get("pin"),
+        "is_owner": is_owner,
+        "can_delete": is_owner or is_admin,
+    }
+
+
 @app.post("/api/clipboard/push")
 async def clipboard_push(data: ClipboardPush, request: Request) -> Dict[str, Any]:
-    user = get_current_user(request)
-    sender = user["display_name"] if user else "LAN Peer"
+    actor_id, sender, is_auth, _ = _resolve_actor(request)
+    is_admin = is_admin_request(request)
     cid = "clip_" + b64url(secrets.token_bytes(8))
-    exp = (now() + data.expires_seconds) if data.expires_seconds else (now() + 3600)
-    db.execute("INSERT INTO clipboard_items(id, text, created_at, expires_at) VALUES(?,?,?,?)", (cid, data.text, now(), exp))
-    await ws_manager.broadcast({
-        "type": "clipboard_pushed",
-        "id": cid,
-        "text": data.text,
-        "from": sender,
-        "target_device_id": data.target_device_id,
-        "target_username": data.target_username,
-        "created_at": now(),
-    })
-    return {"ok": True, "id": cid}
+    created = now()
+    exp = (created + data.expires_seconds) if data.expires_seconds else (created + 3600)
+
+    target_usernames: List[str] = []
+    target_user_ids = None
+    share_mode = "public"
+    if data.target_username:
+        u = db.one("SELECT id, username FROM users WHERE LOWER(username)=LOWER(?) AND status='active'", (data.target_username.strip(),))
+        if not u:
+            raise HTTPException(404, f"User '{data.target_username}' not found")
+        share_mode = "direct"
+        target_usernames = [u["username"]]
+        target_user_ids = {u["id"], actor_id}
+
+    db.execute(
+        """
+        INSERT INTO clipboard_items(id, text, created_at, expires_at, owner_user_id, sender_name, share_mode, group_id, target_usernames_json, share_token, pin)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (cid, data.text, created, exp, actor_id, sender, share_mode, None, json.dumps(target_usernames), None, None),
+    )
+    row = db.one("SELECT * FROM clipboard_items WHERE id=?", (cid,))
+    clip_obj = _build_clipboard_dict(row, actor_id, is_admin) if row else {
+        "id": cid, "text": data.text, "created_at": created, "expires_at": exp,
+        "sender_name": sender, "share_mode": share_mode, "target_usernames": target_usernames,
+    }
+    await ws_manager.broadcast(
+        {
+            "type": "clipboard_pushed",
+            "id": cid,
+            "text": data.text,
+            "from": sender,
+            "target_device_id": data.target_device_id,
+            "target_username": data.target_username,
+            "created_at": created,
+            "item": clip_obj,
+        },
+        target_user_ids=target_user_ids,
+    )
+    await ws_manager.broadcast(
+        {"type": "clipboard_shared", "item": clip_obj},
+        target_user_ids=target_user_ids,
+    )
+    return {"ok": True, "id": cid, "item": clip_obj}
 
 
 @app.get("/api/shares/{token}")
@@ -3080,6 +3219,25 @@ async def get_share_by_pin(pin: str, request: Request) -> Dict[str, Any]:
 
     # Resolve share key for seamless PIN decoding
     share_key = db.get_setting(server_key_setting(row["token"])) or (row["key"] if "key" in row.keys() else None)
+    locked = bool(row["password_hash"] or row["require_approval"])
+    clipboard_data = None
+    if row["mode"] == "clipboard" and not locked:
+        try:
+            meta = json.loads(row["meta_json"] or "{}")
+        except Exception:
+            meta = {}
+        cid = meta.get("clipboard_id")
+        if cid:
+            clip_row = db.one("SELECT id, text, created_at, expires_at FROM clipboard_items WHERE id=?", (cid,))
+            if clip_row:
+                clipboard_data = {
+                    "id": clip_row["id"],
+                    "text": clip_row["text"],
+                    "char_count": len(clip_row["text"]),
+                    "line_count": len(clip_row["text"].splitlines()),
+                    "created_at": clip_row["created_at"],
+                    "expires_at": clip_row["expires_at"],
+                }
 
     return {
         "ok": True,
@@ -3089,7 +3247,8 @@ async def get_share_by_pin(pin: str, request: Request) -> Dict[str, Any]:
         "mode": row["mode"],
         "key": share_key,
         "requires_password": bool(row["password_hash"]),
-        "requires_approval": bool(row["require_approval"])
+        "requires_approval": bool(row["require_approval"]),
+        "clipboard": clipboard_data,
     }
 
 
@@ -3458,13 +3617,17 @@ async def share_qr(token: str, request: Request, key: Optional[str] = None) -> F
 async def delete_share(token: str, request: Request) -> Dict[str, Any]:
     user = get_current_user(request)
     admin = is_admin_request(request)
+    guest_id = request.cookies.get("securedrop_guest_id")
     upload_token = request.headers.get("x-upload-token")
 
     row = db.one("SELECT * FROM shares WHERE token=?", (token,))
     if not row:
         raise HTTPException(404, "Share not found")
 
-    is_owner = bool(user and row["owner_user_id"] == user["id"])
+    is_owner = bool(
+        (user and row["owner_user_id"] == user["id"]) or
+        (guest_id and row["owner_user_id"] == guest_id)
+    )
     meta = json.loads(row["meta_json"] or "{}")
     expected_upload_token = row["upload_token"] or meta.get("upload_token")
     has_valid_upload_token = bool(upload_token and expected_upload_token and upload_token == expected_upload_token)
@@ -3687,37 +3850,217 @@ async def start_pull(cfg: PullStart, request: Request) -> Dict[str, Any]:
     return {"ok": True, "job_id": job_id}
 
 
-@app.post("/api/clipboard")
-async def create_clipboard(data: ClipboardCreate, request: Request) -> Dict[str, Any]:
-    cid = "clip_" + b64url(secrets.token_bytes(8))
-    exp = now() + data.expires_seconds if data.expires_seconds else None
-    user = get_current_user(request)
-    owner_user_id = user["id"] if user else None
+@app.get("/api/clipboard")
+async def list_clipboard(request: Request, response: Response) -> Dict[str, Any]:
+    actor_id, _, is_auth, user = _resolve_actor(request)
+    is_admin = is_admin_request(request)
+    if not is_auth and not request.cookies.get("securedrop_guest_id"):
+        response.set_cookie("securedrop_guest_id", actor_id, max_age=86400 * 365, httponly=False, samesite="lax")
 
-    db.execute("INSERT INTO clipboard_items(id,text,created_at,expires_at) VALUES(?,?,?,?)", (cid, data.text, now(), exp))
+    cutoff = now()
+    rows = db.all(
+        "SELECT * FROM clipboard_items WHERE (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT 200",
+        (cutoff,),
+    )
+
+    my_group_ids: set = set()
+    if is_auth and user:
+        grows = db.all("SELECT group_id FROM group_members WHERE user_id=?", (user["id"],))
+        my_group_ids = {r["group_id"] for r in grows}
+        if is_admin:
+            all_g = db.all("SELECT id FROM groups")
+            my_group_ids.update(r["id"] for r in all_g)
+
+    group_map = {r["id"]: r["name"] for r in db.all("SELECT id, name FROM groups")}
+    my_username_lower = (user["username"] or "").lower() if (is_auth and user) else ""
+
+    visible: List[Dict[str, Any]] = []
+    for r in rows:
+        mode = (r["share_mode"] or "public").lower() if "share_mode" in r.keys() else "public"
+        owner_id = r["owner_user_id"] if "owner_user_id" in r.keys() else None
+        gid = r["group_id"] if "group_id" in r.keys() else None
+        try:
+            target_unames = json.loads((r["target_usernames_json"] or "[]") if "target_usernames_json" in r.keys() else "[]")
+        except Exception:
+            target_unames = []
+
+        # Visibility check
+        can_view = False
+        if mode == "public":
+            can_view = True
+        elif owner_id and owner_id == actor_id:
+            can_view = True
+        elif is_auth and user:
+            if mode == "group" and gid and gid in my_group_ids:
+                can_view = True
+            elif mode == "direct":
+                if my_username_lower and any(u.lower() == my_username_lower for u in target_unames):
+                    can_view = True
+                elif r["share_token"]:
+                    ds = db.one("SELECT 1 FROM direct_shares WHERE share_token=? AND recipient_id=?", (r["share_token"], user["id"]))
+                    if ds:
+                        can_view = True
+
+        if not can_view:
+            continue
+
+        item_dict = _build_clipboard_dict(r, actor_id, is_admin, group_map=group_map)
+        # Do not expose password-protected snippet plaintext blindly to non-owners
+        if item_dict.get("share_token") and not item_dict["is_owner"]:
+            srow = db.one("SELECT password_hash, status FROM shares WHERE token=?", (item_dict["share_token"],))
+            if srow and srow["status"] != "open":
+                continue
+            if srow and srow["password_hash"]:
+                item_dict["requires_password"] = True
+                item_dict["text"] = "[Password Protected — Open via PIN / Share Link]"
+        visible.append(item_dict)
+
+    return {"items": visible}
+
+
+@app.post("/api/clipboard")
+async def create_clipboard(data: ClipboardCreate, request: Request, response: Response) -> Dict[str, Any]:
+    text = (data.text or "").strip()
+    if not text:
+        raise HTTPException(400, "Clipboard text cannot be empty")
+
+    actor_id, sender_name, is_auth, user = _resolve_actor(request)
+    is_admin = is_admin_request(request)
+    if not is_auth and not request.cookies.get("securedrop_guest_id"):
+        response.set_cookie("securedrop_guest_id", actor_id, max_age=86400 * 365, httponly=False, samesite="lax")
+
+    mode = (data.share_mode or "public").strip().lower()
+    if mode == "direct_users":
+        mode = "direct"
+    if mode not in ("public", "group", "direct"):
+        raise HTTPException(400, "Invalid share_mode; must be 'public', 'group', or 'direct'")
+
+    if mode in ("group", "direct") and not (is_auth and user):
+        raise HTTPException(401, "Only logged-in users can share clipboard to groups or direct users")
+
+    group_id = (data.group_id or "").strip() or None
+    resolved_usernames: List[str] = []
+    target_user_ids: Optional[set] = None
+
+    if mode == "group":
+        if not group_id:
+            raise HTTPException(400, "Please select a group to share with")
+        grp = db.one("SELECT * FROM groups WHERE id=?", (group_id,))
+        if not grp:
+            raise HTTPException(404, "Selected group not found")
+        if user["role"] != "admin":
+            is_mem = db.one("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (group_id, user["id"]))
+            if not is_mem:
+                raise HTTPException(403, "You are not a member of this group")
+        members = db.all("SELECT user_id FROM group_members WHERE group_id=?", (group_id,))
+        target_user_ids = {m["user_id"] for m in members}
+        target_user_ids.add(actor_id)
+
+    elif mode == "direct":
+        raw_names = [u.strip() for u in (data.recipient_usernames or []) if u and u.strip()]
+        if not raw_names:
+            raise HTTPException(400, "Please select at least one recipient username")
+        target_ids = set()
+        for uname in raw_names:
+            u = db.one("SELECT id, username FROM users WHERE LOWER(username)=LOWER(?) AND status='active'", (uname,))
+            if u and u["username"] not in resolved_usernames:
+                resolved_usernames.append(u["username"])
+                target_ids.add(u["id"])
+        if not target_ids:
+            raise HTTPException(404, "No valid active recipient usernames found")
+        target_ids.add(actor_id)
+        target_user_ids = target_ids
+
+    cid = "clip_" + b64url(secrets.token_bytes(8))
+    created = now()
+    exp = (created + data.expires_seconds) if data.expires_seconds else None
 
     token = b64url(secrets.token_bytes(10))
     pin = generate_unique_pin()
-    ph = None
-    if data.password:
-        ph = password_hash(data.password)
-
+    ph = password_hash(data.password) if data.password else None
     upload_token = "upl_" + b64url(secrets.token_bytes(24))
+
+    db.execute(
+        """
+        INSERT INTO clipboard_items(id, text, created_at, expires_at, owner_user_id, sender_name, share_mode, group_id, target_usernames_json, share_token, pin)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (cid, text, created, exp, actor_id, sender_name, mode, group_id, json.dumps(resolved_usernames), token, pin),
+    )
+
     meta = {
         "clipboard_id": cid,
-        "text_preview": data.text[:120],
-        "char_count": len(data.text),
-        "line_count": len(data.text.splitlines()),
+        "text_preview": text[:120],
+        "char_count": len(text),
+        "line_count": len(text.splitlines()),
         "upload_token": upload_token,
+        "share_mode": mode,
+        "group_id": group_id,
+        "target_usernames": resolved_usernames,
     }
     db.execute(
         """
         INSERT INTO shares(token,pin,title,mode,created_at,expires_at,password_hash,owner_user_id,upload_token,meta_json)
         VALUES(?,?,?,?,?,?,?,?,?,?)
         """,
-        (token, pin, "Clipboard Text", "clipboard", now(), exp, ph, owner_user_id, upload_token, json.dumps(meta)),
+        (token, pin, f"Clipboard ({mode})", "clipboard", created, exp, ph, actor_id, upload_token, json.dumps(meta)),
     )
-    return {"ok": True, "clipboard_id": cid, "token": token, "pin": pin, "upload_token": upload_token, "text": data.text}
+
+    # Also record in direct_shares for inbox visibility when group or direct
+    if mode == "group" and group_id and user:
+        members = db.all("SELECT user_id FROM group_members WHERE group_id=?", (group_id,))
+        for m in members:
+            if m["user_id"] != user["id"]:
+                db.execute(
+                    "INSERT INTO direct_shares(id, share_token, sender_id, recipient_id, group_id, status, created_at) VALUES(?,?,?,?,?,?,?)",
+                    ("ds_" + b64url(secrets.token_bytes(8)), token, user["id"], m["user_id"], group_id, "pending", created),
+                )
+    elif mode == "direct" and user:
+        for uname in resolved_usernames:
+            u = db.one("SELECT id FROM users WHERE LOWER(username)=LOWER(?)", (uname,))
+            if u and u["id"] != user["id"]:
+                db.execute(
+                    "INSERT INTO direct_shares(id, share_token, sender_id, recipient_id, group_id, status, created_at) VALUES(?,?,?,?,?,?,?)",
+                    ("ds_" + b64url(secrets.token_bytes(8)), token, user["id"], u["id"], None, "pending", created),
+                )
+
+    row = db.one("SELECT * FROM clipboard_items WHERE id=?", (cid,))
+    clip_obj = _build_clipboard_dict(row, actor_id, is_admin) if row else {
+        "id": cid, "text": text, "created_at": created, "expires_at": exp,
+        "owner_user_id": actor_id, "sender_name": sender_name, "share_mode": mode,
+        "group_id": group_id, "target_usernames": resolved_usernames, "share_token": token, "pin": pin,
+    }
+
+    await ws_manager.broadcast(
+        {"type": "clipboard_shared", "item": clip_obj},
+        target_user_ids=target_user_ids,
+    )
+    if mode in ("group", "direct") and target_user_ids:
+        notify_targets = {uid for uid in target_user_ids if uid != actor_id}
+        if notify_targets:
+            await ws_manager.broadcast(
+                {
+                    "type": "direct_share_received",
+                    "share_token": token,
+                    "title": f"Clipboard Snippet: {text[:40]}",
+                    "pin": pin,
+                    "mode": "clipboard",
+                    "sender_name": sender_name,
+                    "group_id": group_id,
+                    "recipients": resolved_usernames,
+                },
+                target_user_ids=notify_targets,
+            )
+
+    return {
+        "ok": True,
+        "clipboard_id": cid,
+        "token": token,
+        "pin": pin,
+        "upload_token": upload_token,
+        "text": text,
+        "item": clip_obj,
+    }
 
 
 @app.get("/api/clipboard/{cid}")
@@ -3746,24 +4089,33 @@ async def read_clipboard(cid: str, ticket: Optional[str] = None, password: Optio
 async def delete_clipboard(cid: str, request: Request) -> Dict[str, Any]:
     user = get_current_user(request)
     admin = is_admin_request(request)
+    guest_id = request.cookies.get("securedrop_guest_id")
+    actor_id = user["id"] if user else guest_id
     upload_token = request.headers.get("x-upload-token")
 
     row = db.one("SELECT * FROM clipboard_items WHERE id=?", (cid,))
     if not row:
         raise HTTPException(404, "Clipboard item not found")
 
+    item_owner = row["owner_user_id"] if "owner_user_id" in row.keys() else None
     share_row = db.one("SELECT * FROM shares WHERE mode='clipboard' AND meta_json LIKE ?", (f'%"{cid}"%',))
+    is_owner = bool(actor_id and (item_owner == actor_id or (share_row and share_row["owner_user_id"] == actor_id)))
+
+    has_valid_upload_token = False
     if share_row:
-        is_owner = bool(user and share_row["owner_user_id"] == user["id"])
         meta = json.loads(share_row["meta_json"] or "{}")
         expected_upload_token = share_row["upload_token"] or meta.get("upload_token")
         has_valid_upload_token = bool(upload_token and expected_upload_token and upload_token == expected_upload_token)
-        is_anonymous_unlocked = not share_row["owner_user_id"] and not expected_upload_token
-        if not admin and not is_owner and not has_valid_upload_token and not is_anonymous_unlocked:
-            raise HTTPException(403, "Permission denied: you cannot delete this clipboard item")
+
+    is_legacy_unlocked = not item_owner and (not share_row or (not share_row["owner_user_id"] and not share_row["upload_token"]))
+    if not admin and not is_owner and not has_valid_upload_token and not is_legacy_unlocked:
+        raise HTTPException(403, "Permission denied: you cannot delete this clipboard item")
+
+    if share_row:
         _delete_share_data(share_row["token"])
 
     db.execute("DELETE FROM clipboard_items WHERE id=?", (cid,))
+    await ws_manager.broadcast({"type": "clipboard_deleted", "id": cid})
     return {"ok": True, "id": cid}
 
 
@@ -3968,6 +4320,7 @@ async def expired_shares_reaper() -> None:
             )
             for r in expired_rows:
                 _delete_share_data(r["token"])
+            db.execute("DELETE FROM clipboard_items WHERE expires_at IS NOT NULL AND expires_at < ?", (now_ts,))
         except asyncio.CancelledError:
             break
         except Exception:
