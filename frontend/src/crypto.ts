@@ -1,5 +1,8 @@
 // WebCrypto utilities for End-to-End Encryption (E2EE) and chunk processing
 
+export const hasSubtleCrypto =
+  typeof window !== 'undefined' && typeof window.crypto !== 'undefined' && !!window.crypto.subtle;
+
 export function b64urlEncode(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   let binary = '';
@@ -26,12 +29,18 @@ export function b64urlDecode(str: string): Uint8Array {
 }
 
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {
+  if (!hasSubtleCrypto) {
+    return '';
+  }
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function generateAesKey(): Promise<{ key: CryptoKey; rawBase64: string }> {
+  if (!hasSubtleCrypto) {
+    throw new Error('WebCrypto is unavailable on insecure HTTP LAN origins. Falling back to server-side AES-GCM.');
+  }
   const key = await crypto.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
     true,
