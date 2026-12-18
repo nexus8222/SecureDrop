@@ -1132,7 +1132,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    if request.url.path in ("/", "/send", "/receive", "/inbox", "/shares", "/rooms", "/radar", "/peers", "/clipboard", "/gallery", "/admin", "/dashboard", "/sw.js"):
+    if request.url.path in ("/", "/send", "/receive", "/inbox", "/shares", "/rooms", "/radar", "/peers", "/clipboard", "/gallery", "/admin", "/dashboard", "/sw.js") or request.url.path.startswith("/share/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -1607,7 +1607,7 @@ def read_chunk_bytes(token: str, file_id: str, chunk_index: int, ticket: Optiona
 DIST_INDEX = STATIC_DIR / "dist" / "index.html"
 
 
-def serve_spa() -> FileResponse:
+def serve_spa() -> Response:
     headers = {
         "Cache-Control": "no-cache, no-store, must-revalidate",
         "Pragma": "no-cache",
@@ -1615,7 +1615,7 @@ def serve_spa() -> FileResponse:
     }
     if DIST_INDEX.exists():
         return FileResponse(DIST_INDEX, headers=headers)
-    return FileResponse(STATIC_DIR / "send.html", headers=headers)
+    return HTMLResponse("<h3>Frontend bundle not built. Run: cd frontend && npm run build</h3>", status_code=503, headers=headers)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1679,8 +1679,8 @@ async def dashboard_page() -> FileResponse:
 
 
 @app.get("/share/{token}", response_class=HTMLResponse)
-async def share_page(token: str) -> FileResponse:
-    return FileResponse(STATIC_DIR / "share.html")
+async def share_page(token: str) -> Response:
+    return serve_spa()
 
 
 @app.get("/manifest.json")
