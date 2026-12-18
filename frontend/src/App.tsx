@@ -17,9 +17,15 @@ const validTabs = ['send', 'receive', 'inbox', 'shares', 'rooms', 'radar', 'clip
 
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [shareRouteToken, setShareRouteToken] = useState<string | undefined>(() => {
+    const parts = window.location.pathname.replace(/^\/+/, '').split('/');
+    if (parts[0] === 'share' && parts[1]) return parts[1];
+    return undefined;
+  });
 
   const getInitialTab = (): string => {
     const rawPath = window.location.pathname.replace(/^\/+/, '').split('/')[0];
+    if (rawPath === 'share') return 'receive';
     if (rawPath && validTabs.includes(rawPath)) {
       return rawPath;
     }
@@ -34,6 +40,7 @@ export const App: React.FC = () => {
 
   const setActiveTab = (tab: string) => {
     setActiveTabState(tab);
+    setShareRouteToken(undefined);
     localStorage.setItem('sd_active_tab', tab);
     if (window.location.pathname !== `/${tab}`) {
       window.history.pushState({ tab }, '', `/${tab}`);
@@ -46,10 +53,16 @@ export const App: React.FC = () => {
     }
 
     const onPopState = () => {
-      const rawPath = window.location.pathname.replace(/^\/+/, '').split('/')[0];
-      if (rawPath && validTabs.includes(rawPath)) {
-        setActiveTabState(rawPath);
-        localStorage.setItem('sd_active_tab', rawPath);
+      const parts = window.location.pathname.replace(/^\/+/, '').split('/');
+      if (parts[0] === 'share' && parts[1]) {
+        setShareRouteToken(parts[1]);
+        setActiveTabState('receive');
+        return;
+      }
+      if (parts[0] && validTabs.includes(parts[0])) {
+        setShareRouteToken(undefined);
+        setActiveTabState(parts[0]);
+        localStorage.setItem('sd_active_tab', parts[0]);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -214,7 +227,7 @@ export const App: React.FC = () => {
 
           {/* Active Tab Router */}
           {activeTab === 'send' && <SendTerminal auth={auth} />}
-          {activeTab === 'receive' && <ReceiveTerminal />}
+          {activeTab === 'receive' && <ReceiveTerminal initialToken={shareRouteToken} />}
           {activeTab === 'inbox' && <DirectSharesTerminal />}
           {activeTab === 'shares' && <HostedSharesTerminal auth={auth} />}
           {activeTab === 'rooms' && <LiveRoomsTerminal auth={auth} />}
