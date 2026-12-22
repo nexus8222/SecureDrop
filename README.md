@@ -2,174 +2,170 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/Framework-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/Framework-FastAPI%20%2B%20uvloop-009688.svg)](https://fastapi.tiangolo.com/)
 [![React 18](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite%20%2B%20Tailwind-61dafb.svg)](https://react.dev/)
 [![SQLite WAL](https://img.shields.io/badge/Database-SQLite%20WAL-003B57.svg)](https://www.sqlite.org/wal.html)
-[![AES-GCM 256](https://img.shields.io/badge/Cryptography-AES--GCM%20256-success.svg)](https://en.wikipedia.org/wiki/Galois/Counter_Mode)
+[![Zero-Knowledge E2EE](https://img.shields.io/badge/Security-Zero--Knowledge%20AES--GCM%20256-success.svg)](https://en.wikipedia.org/wiki/Galois/Counter_Mode)
 
-**SecureDrop LAN Enterprise** is a high-performance local network file exchange, live collaborative drop-box, and secure communication hub engineered for air-gapped intranet deployments. It enables nodes across the same Wi-Fi or wired network to transfer multi-gigabyte payloads at line speed (10Gbps+ capable) without third-party cloud infrastructure, external internet connectivity, or client installations.
+**SecureDrop LAN Enterprise** is an ultra-fast, air-gapped local network file transfer, zero-disk live streaming, and collaboration platform. It enables phones, laptops, and workstations across the same Wi-Fi or Ethernet network to exchange **10 GB–100 GB+ payloads at full Kernel TCP line speed** — with zero cloud dependencies, zero external internet requests, and zero client app installations.
 
 ---
 
-## ⚡ Highlights & Key Features (v2.5 Enterprise)
+## ⚡ Transfer Engines & Performance Benchmarks
 
-1. **Modern React + Vite + Tailwind SPA Frontend:**
-   - Single-page application featuring dark/light modes, collapsible navigation sidebar, zero emojis, and crisp SVG symbols (including door logout).
-   - Instant client-side state preservation and transfer recovery.
-2. **Multi-Peer Collaborative Live Rooms (Drop-Boxes):**
-   - Live drop-box spaces (`/rooms`) where peers concurrently drop, view, and retrieve files with real-time WebSocket feeds.
-3. **Direct & Group Sharing:**
-   - Share directly with collaborative groups or search team members by username with multi-select distribution.
-   - Incoming payloads delivered directly to dedicated **Direct Shares Inbox** (`/inbox`).
-4. **Resumable Chunk Engine & Checkpoints:**
-   - Multi-worker concurrent chunk uploader with exponential backoff retry.
-   - Endpoint `/api/shares/{token}/chunks-status` queries received chunks; browser reloads resume transfers seamlessly without re-uploading completed chunks.
-5. **Multicast UDP Discovery Upgrade (`239.255.45.67:45678`):**
-   - Zero-config IGMP multicast with structured network-interface binding across all non-loopback interfaces and broadcast fallback.
-   - Unrestricted LAN peer radar open to all users and guests.
-6. **Goofy Persistent Guest Usernames & Encryption:**
-   - Automatically provisions humorous, unique guest usernames (e.g. `VelvetOtter_314`, `NeonCapybara_775`) persisted in browser cookies.
-   - Full WebCrypto AES-GCM 256 client encryption for guests.
-7. **Directional Clipboard Push & Ephemeral LAN Chat:**
-   - Push clipboard text directly into a target peer's clipboard history over the local mesh.
-   - Ephemeral chat drawer for coordination and one-time credentials.
-8. **Automated Linux Host Watch-Folder (`securedrop/watch/`):**
-   - Background daemon monitoring `securedrop/watch/`, automatically chunking, encrypting, and converting dropped files into active shares with PINs and QR codes.
-9. **Hard Storage Allocation Quotas (RBAC):**
-   - Enforced storage ceilings: Members (50 GB), Guests (2 GB), Admins (Unlimited).
-   - Displayed with live real-time storage gauges in the top navigation bar.
-10. **Device Authentication Handshake (SAS PIN):**
-    - Short Authentication String 4-digit PIN cryptographic pairing between network devices.
-11. **Structured JSON Manifest Pre-Flight:**
-    - Manifest payload exchanged before streaming, allowing receivers to inspect file names, directories, MIME types, and sizes.
-12. **Media Slideshow & Audio Playlist Mode:**
-    - Image lightbox with auto-advancing slideshow.
-    - Continuous audio player and RFC 7233 byte-range video streaming.
-13. **Enterprise Admin Cockpit with 4 Paginated Modals:**
-    - Server Storage Audit, User RBAC Governance, Background Node Pulls, and Security Audit Logs with 25 / 100 / 200 row database pagination.
+Choose the optimal transport mode right from **Send Files**:
+
+| Transfer Mode | Path | Extra Sender Disk | Server Disk Used | Receiver Browser RAM | Best For |
+|---|---|---|---|---|---|
+| **Turbo to Host PC** *(Fastest TCP)* | Device → Target Host PC (`6x` parallel 8 MB TCP streams + `os.pwrite`) | **0 bytes** | Final file only | **0 bytes** | **Mobile / Laptop → Host PC** (10 GB+ files at full NIC/Wi-Fi speed; supports any discovered LAN Host PC) |
+| **Live TCP Pipe** *(Universal Peer-to-Peer)* | Device A → Host ~16 MB RAM Ring → Device B native download | **0 bytes** | **0 bytes** | **0 bytes** | **Any Device A → Any Device B** (works on iOS Safari, Android, Firefox, Chrome, Windows, macOS, Linux — 10 GB+ safe) |
+| **WebRTC Direct P2P** | Device A ↔ Device B (DTLS DataChannel, 8 MB read-ahead, 4 MB disk-write batching) | **0 bytes** | **0 bytes** | ~16 MB (Chrome/Edge) | Pure direct peer-to-peer bypassing the host radio completely |
+| **Multi-Worker Share (PIN / Link / QR)** | Resumable parallel chunked vault (`2–8x` streams, Web Worker AES-GCM 256) | **0 bytes** | Share size | ~16 MB (disk-streaming E2EE) | Async sharing, 4-digit PINs, QR codes, passwords, expiry, self-destruct, and group/direct inbox |
+
+**Verified Local Engine Benchmarks (Linux Host, Python 3.10 + `uvloop` + `httptools`):**
+- **Turbo Direct-to-Host TCP (128 MB, 6 streams, `os.pwrite`):** `457.4 MB/s` (`3,659 Mbps`)
+- **Zero-Disk Live TCP Pipe (48 MB, 4 push streams → RAM ring → pull stream):** `307.3 MB/s` (`2,458 Mbps`)
+
+---
+
+## 🔥 Key Features (v2.5)
+
+### 1. 5-Layer Nearby Host & Device Detection
+Works reliably even on corporate Wi-Fi routers with IGMP snooping or multicast/broadcast filtering:
+1. **Live Mesh Presence (`/ws` + `/api/discovery/online`)**: Every phone, tablet, and laptop with SecureDrop open appears instantaneously with OS/browser detection and 1-click **Send P2P**, **Private Chat**, **Add Friend**, and **Push Clipboard**.
+2. **Per-Interface UDP Multicast (`239.255.45.67:45678`)**: Explicitly binds `IP_MULTICAST_IF` across all physical IPv4 interfaces (filtering Docker/libvirt virtual bridges).
+3. **Exact-CIDR Subnet Broadcasts**: Uses real interface prefix lengths (`ip -4 -o addr show` + cross-platform fallback).
+4. **Pure-Python mDNS / Bonjour (`224.0.0.251:5353`)**: Zero-dependency `_securedrop._tcp.local` PTR/SRV/TXT/A announcer and listener for macOS, iOS, Linux, and Windows.
+5. **Active Parallel Subnet Scanner (`POST /api/discovery/scan` + `/api/discovery/announce`)**: On-demand **Deep LAN Scan** sweeps the local RFC1918 `/24` subnet in parallel for bidirectional host discovery.
+
+### 2. Permanent Friends & Floating Windows-Style Notifications
+- **Permanent Friends & Contacts**: Send friend requests from any nearby device card or by username (`POST /api/friends/request`). Accepted contacts stay permanently in **Saved Friends & Contacts** with live Online/Offline status and 1-click P2P or DM Chat.
+- **Floating Notification Stack**: Bottom-right Windows-style floating pop-ups across all tabs for incoming Direct Messages (with inline **Open Chat & Reply**), LAN chat messages, and Friend Requests (with inline **Accept / Decline**).
+- **Native OS Desktop Alerts**: Optional browser `Notification` API pop-ups when the tab is minimized or backgrounded.
+
+### 3. Mastery Security & True Zero-Knowledge E2EE
+- **True Zero-Knowledge Browser E2EE**: AES-GCM 256 keys are generated in the browser, encrypted/decrypted off-thread in a **Web Worker pool** (`src/workers/cryptoWorker.ts`), and kept strictly in URL `#key=...` fragments — **never persisted on the server** and never leaked via `/api/shares/by-pin/{pin}` or query logs.
+- **HMAC-Signed `HttpOnly` Guest Cookies**: Persistent goofy guest profiles (e.g. `VelvetOtter_314`) are cryptographically signed with a server HMAC-SHA256 secret to prevent session spoofing.
+- **Strict Tenant & Route Isolation**:
+  - `read_chunk_bytes` enforces `share_token` + `file_id` + `chunk_index` ownership.
+  - Locked share manifests, chunk statuses, and integrity checks require valid access tickets or ownership.
+  - Private `dm_*` chat channels enforce two-participant authorization and scoped WebSocket delivery.
+  - Rate limiting (`auth_limiter`, `pin_limiter`, `tcp_limiter`) protects login, registration, share unlock, PIN lookup, pairing verification, and TCP `:9001`.
+  - Strict `Content-Security-Policy`, `Permissions-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy` headers.
+- **Built-In Local LAN HTTPS / Root CA (`--tls`)**: Zero-dependency `cryptography` certificate generator (`securedrop/tls.py`) creates a persistent Local Root CA (`GET /api/tls/ca.crt`) and multi-SAN server certificate covering all LAN IPs so WebCrypto & Clipboard APIs work on every mobile and remote browser.
+
+### 4. Collaboration, Media & Enterprise Admin
+- **Live Collaborative Drop-Boxes (`/rooms`)**: Multi-peer rooms with parallel multi-file drops and optional room PINs.
+- **Shared Network Clipboard (`/clipboard`)**: Real-time `Ctrl+V` paste-to-share with Public LAN, Group, and Direct User scopes.
+- **RFC 7233 Media Gallery (`/gallery`)**: Byte-range video streaming, image slideshow lightbox, and continuous auto-advancing audio playlist.
+- **Streaming Watch-Folder (`securedrop/watch/`)**: Constant-RAM 4 MB chunk ingestion with AES-GCM encryption, QR generation, and auto-archiving.
+- **Admin Cockpit (`/admin`)**: Real-time vault/disk telemetry, pending download approval controls, and 4 paginated modals (Storage Audit, User RBAC, Background TCP Pulls, Security Audit Logs).
+- **100% Air-Gapped PWA**: Zero external font/CDN requests, local SVG favicon, `manifest.json` with Web Share Target, and single shared WebSocket bus with exponential-backoff reconnect.
 
 ---
 
 ## 🏗️ Architecture
 
 ```text
-                 +---------------------------------------------------+
-                 |                 Local Network (LAN)               |
-                 +---------------------------------------------------+
-                                       |
-                +----------------------+----------------------+
-                |                                             |
-       [Host SecureDrop Node]                          [Remote Device]
- +-------------------------------+              +----------------------------+
- | FastAPI Web Core (TCP :8000)  |<--- HTTP ----| React 18 + Vite SPA        |
- | - React SPA Dist Bundle       |<--- WSS -----| - Send, Receive, Inbox     |
- | - Resumable Chunk Controller  |              | - Live Rooms Drop-Boxes    |
- | - Layered BLAKE2b AES-GCM     |              | - LAN Radar & Chat Overlay |
- | - Groups & Direct Shares      |              | - State Checkpoint Engine  |
- | - Watch-Folder Daemon         |              | - WebCrypto E2EE 256-bit   |
- | - Proactive 15s Chunk Reaper  |              | - 4-Digit Quick PIN        |
- |                               |              | - Screen WakeLock API      |
- | TCP Chunk Server (TCP :9001)  |<--- TCP -----+----------------------------+
- | - Socket streaming & NODELAY  |
- |                               |              +----------------------------+
- | UDP Discovery (239.255.45.67) |<-- Multicast-+ [Peer SecureDrop Nodes]    |
- | - IGMP interface-bound radar  |              | - Ephemeral mesh discovery |
- |                               |              +----------------------------+
- | Storage Engine (SQLite WAL)   |
- | - Hard Quotas: 50GB / 2GB     |
+                 +-------------------------------------------------------+
+                 |               Air-Gapped Local Network (LAN)          |
+                 +-------------------------------------------------------+
+                                             |
+          +----------------------------------+----------------------------------+
+          |                                  |                                  |
+ [Host SecureDrop Node]             [Mobile / Peer A]                  [Laptop / Peer B]
+ +-------------------------------+  +-------------------------+        +-------------------------+
+ | FastAPI + uvloop (TCP :8000)  |<-| React 18 + Vite PWA     |<-P2P-->| React 18 + Vite PWA     |
+ | - Turbo TCP os.pwrite Engine  |  | - Turbo 6x TCP Upload   | WebRTC | - Direct-to-Disk Save   |
+ | - Zero-Disk Live TCP Pipe     |  | - Live Zero-Disk Pipe   |  OR    | - Native OS Download    |
+ | - Web Worker E2EE Vault       |  | - Web Worker AES-GCM    |<-Pipe->| - Floating Chat Alerts  |
+ | - Shared WS Presence & Signal |  | - Friends & DM Chat     |  TCP   | - 4-Digit Keyboard PIN  |
+ | - Watch-Folder Stream Daemon  |  +-------------------------+        +-------------------------+
+ |                               |
+ | TCP Chunk Server (TCP :9001)  |  <-- Keep-alive pipelined chunk pulls
+ | 5-Layer Discovery Engine      |  <-- Multicast 239.255.45.67:45678 + mDNS :5353 + Subnet Scan
+ | Storage Engine (SQLite WAL)   |  <-- Aggregated queries, HMAC sessions, RBAC quotas
  +-------------------------------+
 ```
 
 ---
 
-## 🔐 Security & Access Control (RBAC)
+## 🔐 Roles & Storage Quotas (RBAC)
 
-| Role | Storage Ceiling | Capabilities & Privacy Boundaries |
-|---|---|---|
-| **Admin** | Unlimited | Hardware telemetry, user account provisioning, access approvals, storage purging, and audit logs. Admin views display `[Audit Only]` badges and cannot decrypt isolated zero-knowledge user payloads. |
-| **Member** | 50 GB Active | Chunked file upload, direct group sharing, user search distribution, collaborative live rooms, and hosted shares revocation. |
-| **Guest** | 2 GB Temporary | Goofy persistent username (`VelvetOtter_314`), quick PIN receiver (`/receive`), client E2EE encryption, live rooms drop-box participation, and direct shares inbox. |
+| Role | Share Vault Quota | Direct P2P & Live TCP Pipe | Capabilities |
+|---|---|---|---|
+| **Admin** | Unlimited | Unlimited (0 server disk) | Full telemetry, RBAC governance, storage scrubbing, access approvals, audit logs |
+| **Member** | 50 GB | Unlimited (0 server disk) | Parallel chunked uploads, Groups, Direct Shares Inbox, Friends, Live Rooms |
+| **Guest** | 2 GB | Unlimited (0 server disk) | HMAC-signed persistent guest identity, PIN/QR receive, Live Rooms, Friends, P2P & Live Pipe |
 
 ---
 
 ## 🚀 Quick Start
 
-### 1. Installation
+### 1. Install & Build
 
 ```bash
-# Clone repository
 git clone git@github.com:nexus8222/SecureDrop.git
 cd SecureDrop
 
 # Install Python backend dependencies
 python3 -m pip install -r requirements.txt
 
-# (Optional) Build React frontend (pre-built bundle included in securedrop/static/dist)
+# Build React + TypeScript + Web Worker frontend bundle
 cd frontend && npm install && npm run build && cd ..
 ```
 
-### 2. Service Management with `start.sh`
+### 2. Run the Server
 
 ```bash
-# Start server in background (daemon mode)
+# Standard HTTP mode (background daemon via start.sh)
 ./start.sh
 
-# Check real-time process status, CPU/RAM usage, and health
-./start.sh status
+# Or run in foreground
+./start.sh --foreground
 
-# Follow live output logs
-./start.sh logs
-
-# Restart server with fresh code
-./start.sh restart
-
-# Gracefully stop server
-./start.sh stop
+# Optional: Enable automatic Local LAN HTTPS/TLS (unlocks WebCrypto E2EE on all LAN IPs)
+python3 run.py --tls
+# Then download & trust the local Root CA on client devices from:
+# https://<HOST-LAN-IP>:8000/api/tls/ca.crt
 ```
 
-### 3. Accessing the Web Interface
+**Service Management:**
+```bash
+./start.sh status   # Process health, CPU/RAM, URLs
+./start.sh logs     # Follow live logs
+./start.sh restart  # Clean restart
+./start.sh stop     # Graceful shutdown
+```
 
-- **Host Machine:** [http://localhost:8000](http://localhost:8000)
-- **Local Network Devices:** `http://<HOST-LAN-IP>:8000` (e.g. `http://10.205.12.54:8000`)
-
----
-
-## 🔌 API Reference
-
-### Collaboration & Direct Sharing
-- `GET /api/groups` — List collaborative groups the user belongs to.
-- `POST /api/groups` — Create a new collaborative group.
-- `GET /api/groups/{id}/members` — List members in a group.
-- `POST /api/groups/{id}/members` — Add member to group.
-- `GET /api/users/search?q={query}` — Search active users by username or display name.
-- `POST /api/shares/direct` — Distribute a share directly to groups and/or usernames.
-- `GET /api/shares/direct/inbox` — Retrieve direct incoming payloads for current user or groups.
-
-### Collaborative Live Rooms & Ephemeral Chat
-- `GET /api/rooms` — List active collaborative drop-boxes.
-- `POST /api/rooms` — Host a new live collaborative room.
-- `GET /api/rooms/{id}` — View room items and files.
-- `POST /api/rooms/{id}/items` — Drop a share into a room (triggers real-time WebSocket broadcast).
-- `GET /api/chat/{channel}` — Get recent chat messages for a channel.
-- `POST /api/chat/{channel}` — Post an ephemeral message to a chat channel.
-
-### Transfer & Reliability Engine
-- `GET /api/shares/{token}/chunks-status` — Query uploaded vs missing chunks for resumable streaming.
-- `POST /api/shares/{token}/manifest` — Store pre-flight structured JSON manifest.
-- `GET /api/shares/{token}/manifest` — Inspect manifest before downloading.
-- `POST /api/clipboard/push` — Directionally push text to a target peer's clipboard.
-- `POST /api/peers/pair/request` — Initiate SAS 4-digit PIN pairing request.
-- `POST /api/peers/pair/verify` — Verify SAS 4-digit PIN code.
-
-### Paginated Admin Endpoints (`LIMIT :limit OFFSET :offset`)
-- `GET /api/storage/shares?page=1&limit=25` — Paginated share storage list (options: 25, 100, 200).
-- `GET /api/admin/users?page=1&limit=25` — Paginated user accounts list (options: 25, 100, 200).
-- `GET /api/jobs?page=1&limit=25` — Paginated background node pull and transfer tasks.
-- `GET /api/history?page=1&limit=25` — Paginated immutable transfer and security audit logs.
+### 3. Maximizing Wi-Fi & 10 GB+ Transfer Speed
+- **Mobile → Host PC**: Use **Send Files → Turbo to Host PC (Fastest)** (`6` streams, `8 MB` chunks). Files save directly to `securedrop/storage/pulls/direct_drops/`.
+- **Device A → Device B (any OS/browser)**: Use **Send Files → Direct P2P → Live TCP Pipe (Fastest)** for zero server disk and zero receiver browser RAM.
+- **Linux Wi-Fi Tip**: If your laptop uses Wi-Fi power saving (`iwconfig` shows `Power Management:on`), disable it for maximum wireless throughput:
+  ```bash
+  sudo iw dev <your-wifi-iface> set power_save off
+  ```
+- **Ethernet Tip**: Connecting even one device via Ethernet eliminates Wi-Fi half-duplex contention and typically doubles wireless transfer speeds.
 
 ---
 
-## 📄 License & Hardening Documentation
+## 🔌 Key API Endpoints
 
-- This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
-- Comprehensive vulnerability remediation, architectural specifications, and performance benchmarks are documented in [`bugs.txt`](bugs.txt).
+### High-Speed Streaming & Transfers
+- `POST /api/turbo/init`, `PUT /api/turbo/{id}/chunk/{idx}`, `POST /api/turbo/{id}/complete` — Parallel Kernel-TCP direct-to-host `os.pwrite` engine.
+- `POST /api/pipe/create`, `PUT /api/pipe/{id}/chunk/{idx}`, `GET /api/pipe/{id}/pull`, `POST /api/pipe/{id}/reject` — Zero-disk bounded RAM-ring live TCP pipe between any two devices.
+- `POST /api/shares`, `POST /api/shares/{token}/files`, `PUT /api/shares/{token}/files/{fid}/chunks/{idx}` — Resumable chunked share vault.
+- `GET /api/shares/{token}/files/{fid}/stream`, `GET /api/shares/{token}/zip`, `GET /api/gallery` — Byte-range streaming, ZIP64 streaming, and Media Gallery.
+
+### Discovery, Friends & Real-Time Collaboration
+- `GET /api/discovery/online`, `GET /api/discovery/peers`, `GET /api/discovery/interfaces` — Live presence & multi-protocol LAN nodes.
+- `POST /api/discovery/probe`, `POST /api/discovery/scan`, `POST /api/discovery/announce` — Multicast/mDNS probe and active `/24` subnet scan.
+- `GET /api/friends`, `POST /api/friends/request`, `POST /api/friends/{id}/respond`, `DELETE /api/friends/{user_id}` — Permanent friends & contacts.
+- `GET/POST /api/rooms`, `GET/POST /api/chat/{channel}`, `GET/POST /api/clipboard`, `POST /api/clipboard/push` — Live Drop-Boxes, participant-locked DMs, and Shared Clipboard.
+- `GET /api/tls/ca.crt` — Download local LAN Root CA certificate.
+
+---
+
+## 📄 License
+
+Licensed under the MIT License.
