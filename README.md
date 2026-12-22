@@ -28,6 +28,18 @@ Choose the optimal transport mode right from **Send Files**:
 
 ---
 
+## 📸 Screenshots
+
+| Send Files — Turbo TCP, Share Link & Direct P2P | Nearby Radar, Saved Friends & LAN Chat |
+|---|---|
+| ![Send Files — Turbo Direct-to-Host TCP & P2P](docs/screenshots/send-turbo.png) | ![Nearby Network Radar, Friends & LAN Chat](docs/screenshots/nearby-radar.png) |
+
+| Receive Files — 4-Digit PIN Keypad & Zero-Knowledge E2EE | Network Shared Clipboard |
+|---|---|
+| ![Receive Files — 4-Digit PIN Keypad](docs/screenshots/receive-pin.png) | ![Network Shared Clipboard](docs/screenshots/shared-clipboard.png) |
+
+---
+
 ## 🔥 Key Features (v2.5)
 
 ### 1. 5-Layer Nearby Host & Device Detection
