@@ -7,10 +7,13 @@ import {
   Check,
   Clipboard,
   Lock,
+  Key,
   File as FileIcon,
+  ShieldCheck,
 } from 'lucide-react';
-import { api, copyTextToClipboard } from '../api';
-import { ShareItem } from '../types';
+import { api, copyTextToClipboard, formatBytes, getLocalShareKey } from '../api';
+import { FileItem, ShareItem } from '../types';
+import { cryptoPool, hasSubtleCrypto, importAesKey } from '../crypto';
 
 interface ReceiveTerminalProps {
   initialToken?: string;
@@ -27,13 +30,17 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
   const [unlockPassword, setUnlockPassword] = useState('');
   const [copiedClip, setCopiedClip] = useState(false);
 
-  // Extract optional #key=... fragment from URL
+  // Client-side E2EE decryption progress
+  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState(0);
+  const [downloadSpeed, setDownloadSpeed] = useState('');
+
   const getFragmentKey = () => {
     const hash = window.location.hash || '';
     const match = hash.match(/key=([^&]+)/);
     return match ? decodeURIComponent(match[1]) : undefined;
   };
-  const [decryptKey, setDecryptKey] = useState<string | undefined>(getFragmentKey);
+  const [decryptKey, setDecryptKey] = useState<string>(getFragmentKey() || '');
 
   const loadByToken = useCallback(async (tok: string, activeTicket?: string) => {
     if (!tok.trim()) return;
@@ -42,10 +49,16 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
     try {
       const share = await api.getShareMeta(tok.trim(), activeTicket);
       setShareData(share);
-      try {
-        const man = await api.getManifest(share.token);
-        if (man && man.manifest) setManifest(man.manifest);
-      } catch {}
+      const localKey = getLocalShareKey(share.token);
+      if (localKey && !getFragmentKey()) {
+        setDecryptKey((prev) => prev || localKey);
+      }
+      if (!share.locked) {
+        try {
+          const man = await api.getManifest(share.token, activeTicket);
+          if (man && man.manifest) setManifest(man.manifest);
+        } catch {}
+      }
     } catch (err: any) {
       setError(err.message || 'Share not found');
       setShareData(null);
@@ -58,55 +71,60 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
   useEffect(() => {
     if (initialToken) {
       setTokenInput(initialToken);
-      setDecryptKey(getFragmentKey());
+      const frag = getFragmentKey();
+      if (frag) setDecryptKey(frag);
       loadByToken(initialToken);
     }
   }, [initialToken, loadByToken]);
 
-  // Keypad inputs
-  const handleKeypadPress = (digit: string) => {
-    if (pin.length < 4) {
-      setPin((prev) => prev + digit);
-    }
-  };
+  const handleKeypadPress = useCallback((digit: string) => {
+    setPin((prev) => (prev.length < 4 ? prev + digit : prev));
+  }, []);
 
-  const handleBackspace = () => {
+  const handleBackspace = useCallback(() => {
     setPin((prev) => prev.slice(0, -1));
-  };
+  }, []);
 
-  const handleClear = () => {
+  const handleClear = useCallback(() => {
     setPin('');
-  };
+  }, []);
 
-  // Auto-fetch share once 4 digits entered
+  // Keyboard support for 4-digit PIN entry (when not typing in an input)
   useEffect(() => {
-    if (pin.length === 4) {
-      fetchShareByPin(pin);
-    }
-  }, [pin]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (/^[0-9]$/.test(e.key)) {
+        handleKeypadPress(e.key);
+      } else if (e.key === 'Backspace') {
+        handleBackspace();
+      } else if (e.key === 'Escape') {
+        handleClear();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleKeypadPress, handleBackspace, handleClear]);
 
-  const fetchShareByPin = async (lookupPin: string) => {
+  const fetchShareByPin = useCallback(async (lookupPin: string) => {
     setLoading(true);
     setError(null);
     setTicket(undefined);
     try {
       const share: any = await api.getShareByPin(lookupPin);
-      if (share.key && share.key !== 'server') {
-        setDecryptKey(share.key);
-      }
-      // If share requires password or approval, mark locked
+      const localKey = getLocalShareKey(share.token);
+      if (localKey) setDecryptKey((prev) => prev || localKey);
+
       if (share.requires_password || share.requires_approval) {
         setShareData({ ...share, locked: true });
       } else {
-        // Fetch full metadata including files/clipboard
         const fullMeta = await api.getShareMeta(share.token);
         setShareData(fullMeta);
+        try {
+          const man = await api.getManifest(share.token);
+          if (man && man.manifest) setManifest(man.manifest);
+        } catch {}
       }
-
-      try {
-        const man = await api.getManifest(share.token);
-        if (man && man.manifest) setManifest(man.manifest);
-      } catch {}
     } catch (err: any) {
       setError(err.message || 'Share not found with this PIN');
       setShareData(null);
@@ -114,7 +132,13 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (pin.length === 4) {
+      fetchShareByPin(pin);
+    }
+  }, [pin, fetchShareByPin]);
 
   const handleTokenLookup = async () => {
     if (!tokenInput.trim()) return;
@@ -145,33 +169,151 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
     }
   };
 
-  const buildQueryParams = (extra?: Record<string, string>) => {
+  // True Zero-Knowledge Client-Side Parallel Chunk Decryption
+  // Streams straight to disk via File System Access API (constant ~16MB RAM even for 10GB+ files!)
+  const handleZeroKnowledgeDownload = async (file: FileItem) => {
+    if (!shareData) return;
+    const keyStr = decryptKey.trim();
+    if (!keyStr) {
+      setError('This share is Zero-Knowledge E2EE. Enter the decryption key or open the full #key=... link.');
+      return;
+    }
+
+    setError(null);
+    setDownloadingFileId(file.id);
+    setDownloadPercent(0);
+    setDownloadSpeed('');
+
+    try {
+      const startTime = performance.now();
+      const totalChunks = file.chunk_count;
+      let completedBytes = 0;
+
+      if (hasSubtleCrypto) {
+        const cryptoKey = await importAesKey(keyStr);
+
+        // Prefer direct-to-disk streaming for zero RAM pressure on 10GB+ files
+        let writable: any = null;
+        if (typeof (window as any).showSaveFilePicker === 'function') {
+          try {
+            const handle = await (window as any).showSaveFilePicker({ suggestedName: file.name });
+            writable = await handle.createWritable();
+          } catch (err: any) {
+            if (err?.name === 'AbortError') {
+              setDownloadingFileId(null);
+              return;
+            }
+          }
+        }
+
+        const fetchAndDecrypt = async (idx: number): Promise<ArrayBuffer> => {
+          const url = `/api/shares/${shareData.token}/files/${file.id}/chunks/${idx}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`;
+          const res = await fetch(url, { credentials: 'include' });
+          if (!res.ok) throw new Error(`Chunk ${idx} fetch failed (HTTP ${res.status})`);
+          const cipherBuf = await res.arrayBuffer();
+          return cryptoPool.decrypt(keyStr, cryptoKey, cipherBuf);
+        };
+
+        if (writable) {
+          // Sliding 4-chunk parallel prefetch window -> writes sequentially to disk with ~16MB RAM!
+          const WINDOW = 4;
+          const inFlight = new Map<number, Promise<ArrayBuffer>>();
+          for (let i = 0; i < Math.min(WINDOW, totalChunks); i++) {
+            inFlight.set(i, fetchAndDecrypt(i));
+          }
+          try {
+            for (let idx = 0; idx < totalChunks; idx++) {
+              const plainBuf = await inFlight.get(idx)!;
+              inFlight.delete(idx);
+              if (idx + WINDOW < totalChunks) {
+                inFlight.set(idx + WINDOW, fetchAndDecrypt(idx + WINDOW));
+              }
+              await writable.write(plainBuf);
+              completedBytes += plainBuf.byteLength;
+              const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
+              setDownloadPercent(file.size > 0 ? Math.min(100, Math.round((completedBytes / file.size) * 100)) : 100);
+              setDownloadSpeed(`${formatBytes(completedBytes / elapsed)}/s`);
+            }
+            await writable.close();
+          } catch (e) {
+            await writable.abort?.().catch(() => {});
+            throw e;
+          }
+        } else {
+          // Fallback for browsers without File System Access API
+          const decryptedParts: ArrayBuffer[] = new Array(totalChunks);
+          let cursor = 0;
+          const workers = Math.min(4, Math.max(1, totalChunks));
+          await Promise.all(
+            Array.from({ length: workers }, async () => {
+              while (true) {
+                const idx = cursor++;
+                if (idx >= totalChunks) break;
+                const plainBuf = await fetchAndDecrypt(idx);
+                decryptedParts[idx] = plainBuf;
+                completedBytes += plainBuf.byteLength;
+                const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
+                setDownloadPercent(file.size > 0 ? Math.min(100, Math.round((completedBytes / file.size) * 100)) : 100);
+                setDownloadSpeed(`${formatBytes(completedBytes / elapsed)}/s`);
+              }
+            })
+          );
+          const blob = new Blob(decryptedParts, { type: file.mime || 'application/octet-stream' });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = file.name;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+        }
+        await api.downloadComplete(shareData.token, ticket).catch(() => {});
+      } else {
+        // Non-HTTPS fallback: pass key via header (NOT query string) so it stays out of URLs/history
+        const url = `/api/shares/${shareData.token}/files/${file.id}/stream?download=true${ticket ? `&ticket=${encodeURIComponent(ticket)}` : ''}`;
+        const res = await fetch(url, {
+          credentials: 'include',
+          headers: { 'x-decrypt-key': keyStr },
+        });
+        if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      }
+    } catch (err: any) {
+      setError(`Decryption/download failed: ${err.message || 'Check E2EE key'}`);
+    } finally {
+      setDownloadingFileId(null);
+    }
+  };
+
+  const buildTicketQuery = (extra?: Record<string, string>) => {
     const params = new URLSearchParams();
     if (ticket) params.set('ticket', ticket);
-    if (decryptKey) params.set('key', decryptKey);
     if (extra) {
-      for (const [k, v] of Object.entries(extra)) {
-        params.set(k, v);
-      }
+      for (const [k, v] of Object.entries(extra)) params.set(k, v);
     }
     const qs = params.toString();
     return qs ? `?${qs}` : '';
   };
 
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
+  const isClientE2EE = shareData?.encryption_mode === 'browser-aes-gcm';
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       <div className="p-6 rounded-xl border border-surface-200 dark:border-surface-800 bg-white dark:bg-surface-900 space-y-6">
         <div>
           <h2 className="font-bold text-lg">Receive LAN Payload</h2>
-          <p className="text-xs text-surface-500">Enter a 4-digit PIN code or direct share token.</p>
+          <p className="text-xs text-surface-500">
+            Type or tap a 4-digit PIN code, paste a share token, or open a `#key=...` Zero-Knowledge link.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start">
@@ -179,10 +321,9 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
           <div className="flex flex-col items-center gap-4">
             <div className="w-full max-w-xs flex flex-col items-center gap-3">
               <span className="text-xs uppercase font-mono tracking-widest text-surface-500">
-                Enter 4-Digit PIN
+                Enter 4-Digit PIN (Keyboard Ready)
               </span>
 
-              {/* PIN Display */}
               <div className="flex gap-3">
                 {[0, 1, 2, 3].map((idx) => (
                   <div
@@ -198,7 +339,6 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
                 ))}
               </div>
 
-              {/* Numeric Keypad Grid */}
               <div className="grid grid-cols-3 gap-2 w-full mt-2">
                 {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'].map((k) => (
                   <button
@@ -217,7 +357,7 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
             </div>
           </div>
 
-          {/* Token Lookup & Quick Actions */}
+          {/* Token Lookup & Resolved Share */}
           <div className="space-y-4">
             <div className="p-4 rounded-xl border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 space-y-3">
               <span className="text-xs font-semibold text-surface-700 dark:text-surface-300">
@@ -226,7 +366,7 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. 10-char token"
+                  placeholder="e.g. 14-char share token"
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -256,18 +396,17 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
               </div>
             )}
 
-            {/* Resolved Share Inspection & Download / Clipboard */}
             {shareData && (
               <div className="p-5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-950/20 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     {shareData.mode === 'clipboard' ? (
-                      <Clipboard size={20} className="text-emerald-500" />
+                      <Clipboard size={20} className="text-emerald-500 shrink-0" />
                     ) : (
-                      <FileArchive size={20} className="text-emerald-500" />
+                      <FileArchive size={20} className="text-emerald-500 shrink-0" />
                     )}
-                    <div>
-                      <h3 className="font-bold text-sm text-emerald-950 dark:text-emerald-100">
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-sm text-emerald-950 dark:text-emerald-100 truncate">
                         {shareData.title}
                       </h3>
                       <p className="text-[11px] text-surface-500 font-mono">
@@ -275,68 +414,98 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
                       </p>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                    {shareData.locked ? 'Locked' : 'Active'}
+                  <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shrink-0">
+                    {shareData.locked ? 'Locked' : isClientE2EE ? 'E2EE' : 'Active'}
                   </span>
                 </div>
 
-                {/* Locked / Password Gate */}
+                {/* Zero-Knowledge E2EE Key Input if browser-encrypted */}
+                {!shareData.locked && isClientE2EE && (
+                  <div className="p-3 rounded-lg border border-emerald-500/20 bg-white/80 dark:bg-surface-900/80 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                        <ShieldCheck size={13} /> Zero-Knowledge Client Decryption
+                      </span>
+                      <span className="font-mono text-surface-400">AES-GCM 256</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Key size={13} className="text-surface-400 shrink-0" />
+                      <input
+                        type="password"
+                        placeholder="Paste E2EE key (auto-filled from #key= link)"
+                        value={decryptKey}
+                        onChange={(e) => setDecryptKey(e.target.value)}
+                        className="flex-1 px-2.5 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-surface-50 dark:bg-surface-950 font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {shareData.locked ? (
                   <form onSubmit={handleUnlockShare} className="space-y-3 pt-2 border-t border-emerald-500/20">
                     <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 font-medium">
                       <Lock size={14} />
-                      <span>This payload requires authentication or approval to unlock.</span>
+                      <span>This payload requires password or admin approval to unlock.</span>
                     </div>
-                    <input
-                      type="password"
-                      placeholder="Enter access password..."
-                      value={unlockPassword}
-                      onChange={(e) => setUnlockPassword(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 focus:outline-none focus:border-emerald-500"
-                    />
+                    {shareData.requires_password && (
+                      <input
+                        type="password"
+                        placeholder="Enter access password..."
+                        value={unlockPassword}
+                        onChange={(e) => setUnlockPassword(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 focus:outline-none focus:border-emerald-500"
+                      />
+                    )}
                     <button
                       type="submit"
                       className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs"
                     >
-                      Unlock Payload
+                      {shareData.requires_approval ? 'Request Access Approval' : 'Unlock Payload'}
                     </button>
                   </form>
                 ) : shareData.mode === 'clipboard' && shareData.clipboard ? (
-                  /* Clipboard Viewer */
                   <div className="space-y-3 pt-2 border-t border-emerald-500/20">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-surface-700 dark:text-surface-300 flex items-center gap-1.5">
-                        <Clipboard size={13} className="text-emerald-500" />
-                        Shared Clipboard Snippet ({shareData.clipboard.char_count} chars)
-                      </span>
-                    </div>
+                    <span className="font-medium text-xs text-surface-700 dark:text-surface-300 flex items-center gap-1.5">
+                      <Clipboard size={13} className="text-emerald-500" />
+                      Shared Clipboard Snippet ({shareData.clipboard.char_count} chars)
+                    </span>
                     <pre className="p-3 rounded-lg bg-white/80 dark:bg-surface-900/80 border border-emerald-500/20 text-xs font-mono max-h-60 overflow-y-auto whitespace-pre-wrap select-all break-words">
                       {shareData.clipboard.text}
                     </pre>
                     <button
                       onClick={async () => {
-                        const ok = await copyTextToClipboard(shareData.clipboard!.text);
-                        if (ok) {
+                        if (await copyTextToClipboard(shareData.clipboard!.text)) {
                           setCopiedClip(true);
                           setTimeout(() => setCopiedClip(false), 1600);
                         }
                       }}
-                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2"
                     >
                       {copiedClip ? <Check size={14} /> : <Copy size={14} />}
                       {copiedClip ? 'Copied to Clipboard' : 'Copy Clipboard Text'}
                     </button>
                   </div>
                 ) : (
-                  /* File Payload Viewer & Downloads */
                   <div className="space-y-3 pt-2 border-t border-emerald-500/20">
+                    {downloadingFileId && (
+                      <div className="p-2.5 rounded-lg bg-white/80 dark:bg-surface-900/80 border border-emerald-500/30 space-y-1.5 text-xs font-mono">
+                        <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                          <span>Decrypting in browser... {downloadPercent}%</span>
+                          <span>{downloadSpeed}</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-surface-200 dark:bg-surface-800 overflow-hidden">
+                          <div className="h-full bg-emerald-500 transition-all" style={{ width: `${downloadPercent}%` }} />
+                        </div>
+                      </div>
+                    )}
+
                     {(shareData.files?.length || manifest?.files?.length) ? (
                       <div className="space-y-2">
                         <div className="text-xs font-medium text-surface-700 dark:text-surface-300">
                           Files ({shareData.files?.length || manifest?.total_files || 0}
                           {manifest?.total_size ? `, ${formatBytes(manifest.total_size)}` : ''})
                         </div>
-                        <div className="max-h-44 overflow-y-auto space-y-1.5">
+                        <div className="max-h-48 overflow-y-auto space-y-1.5">
                           {(shareData.files || []).map((f) => (
                             <div
                               key={f.id}
@@ -348,12 +517,22 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-[11px] text-surface-500">{formatBytes(f.size)}</span>
-                                <a
-                                  href={`/api/shares/${shareData.token}/files/${f.id}/stream${buildQueryParams({ download: 'true' })}`}
-                                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1"
-                                >
-                                  <Download size={11} /> Get
-                                </a>
+                                {isClientE2EE ? (
+                                  <button
+                                    disabled={downloadingFileId === f.id}
+                                    onClick={() => handleZeroKnowledgeDownload(f)}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1"
+                                  >
+                                    <Download size={11} /> Decrypt & Save
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={`/api/shares/${shareData.token}/files/${f.id}/stream${buildTicketQuery({ download: 'true' })}`}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1"
+                                  >
+                                    <Download size={11} /> Get
+                                  </a>
+                                )}
                               </div>
                             </div>
                           ))}
@@ -361,12 +540,14 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
                       </div>
                     ) : null}
 
-                    <a
-                      href={`/api/shares/${shareData.token}/zip${buildQueryParams()}`}
-                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
-                    >
-                      <Download size={14} /> Download ZIP Archive
-                    </a>
+                    {!isClientE2EE && (
+                      <a
+                        href={`/api/shares/${shareData.token}/zip${buildTicketQuery()}`}
+                        className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors"
+                      >
+                        <Download size={14} /> Download ZIP Archive
+                      </a>
+                    )}
                   </div>
                 )}
               </div>
