@@ -29,6 +29,8 @@ export interface FileItem {
   chunk_count: number;
   compression: string;
   file_sha256?: string;
+  uploaded_chunks?: number;
+  uploaded_bytes?: number;
 }
 
 export interface ShareItem {
@@ -36,10 +38,13 @@ export interface ShareItem {
   pin: string;
   title: string;
   mode: string;
+  encryption_mode?: 'browser-aes-gcm' | 'server-aes-gcm-compat' | string;
   created_at: number;
   expires_at?: number | null;
   status: string;
   locked?: boolean;
+  requires_password?: boolean;
+  requires_approval?: boolean;
   downloads: number;
   max_downloads?: number;
   is_owner?: boolean;
@@ -65,6 +70,7 @@ export interface PeerDevice {
   name: string;
   ips: string[];
   urls: string[];
+  tcp_addresses?: string[];
   web_port: number;
   tcp_port: number;
   last_seen: number;
@@ -72,6 +78,42 @@ export interface PeerDevice {
   blocked: boolean | number;
   fingerprint?: string;
   visibility?: 'everyone' | 'contacts' | 'hidden';
+  discovery_method?: string;
+  version?: string;
+  tls?: boolean;
+}
+
+export interface OnlineDevice {
+  client_id: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'member' | 'guest' | string;
+  device_type: string;
+  browser: string;
+  ip: string;
+  connected_at: number;
+  is_self: boolean;
+}
+
+export interface DiscoveryInterface {
+  name: string;
+  ip: string;
+  prefixlen: number;
+  broadcast: string;
+  network: string;
+  is_virtual: boolean;
+}
+
+export interface GalleryMediaItem {
+  share_token: string;
+  share_title: string;
+  file_id: string;
+  name: string;
+  size: number;
+  mime: string;
+  encryption_mode: string;
+  created_at: number;
 }
 
 export interface GroupItem {
@@ -166,4 +208,53 @@ export interface ChunksStatusResponse {
     missing_indices: number[];
     is_complete: boolean;
   }[];
+}
+
+export interface P2PFileOffer {
+  transfer_id: string;
+  from_client_id: string;
+  from_name: string;
+  from_device: string;
+  files: { name: string; size: number; mime: string }[];
+  total_size: number;
+}
+
+export interface PipeOffer {
+  pipe_id: string;
+  pull_token: string;
+  from_name: string;
+  filename: string;
+  size: number;
+  mime: string;
+}
+
+export interface FriendContact {
+  id: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  role: string;
+  status: 'pending' | 'accepted' | 'declined' | string;
+  online: boolean;
+  client_id?: string | null;
+  device_type?: string | null;
+  browser?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface FloatingNotification {
+  id: string;
+  kind: 'chat' | 'friend_request' | 'friend_accepted';
+  title: string;
+  body: string;
+  timestamp: number;
+  // For chat notifications
+  channel?: string;
+  senderId?: string;
+  senderName?: string;
+  isDirect?: boolean;
+  // For friend requests
+  requestId?: string;
+  fromUserId?: string;
 }

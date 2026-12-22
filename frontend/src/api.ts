@@ -2,6 +2,10 @@ import {
   AuthStatus,
   ShareItem,
   PeerDevice,
+  OnlineDevice,
+  DiscoveryInterface,
+  GalleryMediaItem,
+  FriendContact,
   GroupItem,
   GroupMember,
   CollabRoom,
@@ -19,7 +23,6 @@ async function fetchJson<T>(url: string, options: RequestInit = {}): Promise<T> 
     headers.set('Content-Type', 'application/json');
   }
 
-  // Include credentials for sessions & cookies
   const res = await fetch(`${BASE_URL}${url}`, {
     ...options,
     headers,
@@ -31,7 +34,7 @@ async function fetchJson<T>(url: string, options: RequestInit = {}): Promise<T> 
     try {
       const errJson = await res.json();
       if (errJson && errJson.detail) {
-        errorDetail = errJson.detail;
+        errorDetail = typeof errJson.detail === 'string' ? errJson.detail : JSON.stringify(errJson.detail);
       }
     } catch {
       // ignore
@@ -40,6 +43,28 @@ async function fetchJson<T>(url: string, options: RequestInit = {}): Promise<T> 
   }
 
   return res.json();
+}
+
+// Local Zero-Knowledge Key Vault (keeps E2EE keys strictly in the browser, never on the server)
+export function saveLocalShareKey(token: string, rawKeyB64: string): void {
+  try {
+    const raw = localStorage.getItem('sd_e2ee_keys') || '{}';
+    const map = JSON.parse(raw);
+    map[token] = rawKeyB64;
+    // Keep most recent 100 keys
+    const entries = Object.entries(map).slice(-100);
+    localStorage.setItem('sd_e2ee_keys', JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
+
+export function getLocalShareKey(token: string): string | undefined {
+  try {
+    const raw = localStorage.getItem('sd_e2ee_keys') || '{}';
+    const map = JSON.parse(raw);
+    return map[token];
+  } catch {
+    return undefined;
+  }
 }
 
 export const api = {
@@ -66,7 +91,7 @@ export const api = {
 
   // Shares
   createShare: (data: any) =>
-    fetchJson<{ ok: boolean; token: string; pin: string; upload_token: string }>('/api/shares', {
+    fetchJson<{ ok: boolean; token: string; pin: string; upload_token: string; encryption_mode: string }>('/api/shares', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -76,19 +101,26 @@ export const api = {
       headers: uploadToken ? { 'x-upload-token': uploadToken } : {},
       body: JSON.stringify(fileData),
     }),
-  getChunksStatus: (token: string) => fetchJson<ChunksStatusResponse>(`/api/shares/${token}/chunks-status`),
+  getChunksStatus: (token: string, uploadToken?: string, ticket?: string) =>
+    fetchJson<ChunksStatusResponse>(
+      `/api/shares/${token}/chunks-status${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`,
+      { headers: uploadToken ? { 'x-upload-token': uploadToken } : {} }
+    ),
   saveManifest: (token: string, manifest: any, uploadToken?: string) =>
     fetchJson<{ ok: boolean }>(`/api/shares/${token}/manifest`, {
       method: 'POST',
       headers: uploadToken ? { 'x-upload-token': uploadToken } : {},
       body: JSON.stringify({ manifest }),
     }),
-  getManifest: (token: string) => fetchJson<{ token: string; manifest: any }>(`/api/shares/${token}/manifest`),
+  getManifest: (token: string, ticket?: string) =>
+    fetchJson<{ token: string; manifest: any }>(
+      `/api/shares/${token}/manifest${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`
+    ),
   listMyShares: (tokens?: string[]) =>
-    fetchJson<{ shares: ShareItem[] }>(`/api/shares?${tokens ? `tokens=${tokens.join(',')}` : ''}`),
+    fetchJson<{ shares: ShareItem[] }>(`/api/shares?${tokens && tokens.length ? `tokens=${tokens.join(',')}` : ''}`),
   getShareMeta: (token: string, ticket?: string) =>
-    fetchJson<ShareItem>(`/api/shares/${token}${ticket ? `?ticket=${ticket}` : ''}`),
-  getShareByPin: (pin: string) => fetchJson<ShareItem>(`/api/shares/by-pin/${pin}`),
+    fetchJson<ShareItem>(`/api/shares/${token}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`),
+  getShareByPin: (pin: string) => fetchJson<ShareItem>(`/api/shares/by-pin/${encodeURIComponent(pin)}`),
   unlockShare: (token: string, data: { device_id?: string; device_name?: string; password?: string }) =>
     fetchJson<any>(`/api/shares/${token}/unlock`, {
       method: 'POST',
@@ -99,6 +131,12 @@ export const api = {
       method: 'DELETE',
       headers: uploadToken ? { 'x-upload-token': uploadToken } : {},
     }),
+  downloadComplete: (token: string, ticket?: string) =>
+    fetchJson<{ ok: boolean; downloads: number }>(
+      `/api/shares/${token}/download-complete${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`,
+      { method: 'POST' }
+    ),
+  getGallery: () => fetchJson<{ items: GalleryMediaItem[] }>('/api/gallery'),
 
   // Groups & Direct Sharing
   listGroups: () => fetchJson<{ groups: GroupItem[] }>('/api/groups'),
@@ -137,18 +175,18 @@ export const api = {
     }),
   getRoom: (roomId: string, pin?: string) =>
     fetchJson<CollabRoom>(`/api/rooms/${roomId}${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`),
-  addRoomItem: (roomId: string, shareToken: string, senderName?: string) =>
+  addRoomItem: (roomId: string, shareToken: string, senderName?: string, pin?: string) =>
     fetchJson<{ ok: boolean; item_id: string }>(`/api/rooms/${roomId}/items`, {
       method: 'POST',
-      body: JSON.stringify({ share_token: shareToken, sender_name: senderName || null }),
+      body: JSON.stringify({ share_token: shareToken, sender_name: senderName || null, pin: pin || null }),
     }),
   deleteRoom: (roomId: string) =>
     fetchJson<{ ok: boolean; deleted: string }>(`/api/rooms/${roomId}`, { method: 'DELETE' }),
 
   // Ephemeral Chat
-  getChat: (channel: string) => fetchJson<{ messages: ChatMessage[] }>(`/api/chat/${channel}`),
+  getChat: (channel: string) => fetchJson<{ messages: ChatMessage[] }>(`/api/chat/${encodeURIComponent(channel)}`),
   sendChat: (channel: string, text: string, senderName?: string) =>
-    fetchJson<{ ok: boolean; message: ChatMessage }>(`/api/chat/${channel}`, {
+    fetchJson<{ ok: boolean; message: ChatMessage }>(`/api/chat/${encodeURIComponent(channel)}`, {
       method: 'POST',
       body: JSON.stringify({ text, sender_name: senderName || null }),
     }),
@@ -182,9 +220,19 @@ export const api = {
   getClipboardItem: (cid: string) => fetchJson<{ item: ClipboardItem }>(`/api/clipboard/${cid}`),
   deleteClipboardItem: (cid: string) => fetchJson<{ ok: boolean }>(`/api/clipboard/${cid}`, { method: 'DELETE' }),
 
-  // LAN Radar & Discovery
+  // LAN Radar, mDNS, Active Subnet Scan & Live Nearby Presence
   listPeers: () => fetchJson<{ peers: PeerDevice[] }>('/api/discovery/peers'),
-  probePeers: () => fetchJson<{ ok: boolean }>('/api/discovery/probe', { method: 'POST' }),
+  listOnlineDevices: (clientId?: string) =>
+    fetchJson<{ devices: OnlineDevice[]; count: number }>(
+      `/api/discovery/online${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ''}`
+    ),
+  getDiscoveryInterfaces: () =>
+    fetchJson<{ interfaces: DiscoveryInterface[]; protocols: string[]; tls: boolean }>('/api/discovery/interfaces'),
+  probePeers: () => fetchJson<{ ok: boolean; message: string }>('/api/discovery/probe', { method: 'POST' }),
+  scanSubnet: () =>
+    fetchJson<{ ok: boolean; status: string; scanned_hosts: number; discovered: number }>('/api/discovery/scan', {
+      method: 'POST',
+    }),
   getVisibility: () => fetchJson<{ visibility: 'everyone' | 'contacts' | 'hidden' }>('/api/user/visibility'),
   setVisibility: (visibility: 'everyone' | 'contacts' | 'hidden') =>
     fetchJson<{ ok: boolean; visibility: string }>('/api/user/visibility', {
@@ -202,6 +250,54 @@ export const api = {
       body: JSON.stringify({ request_id: requestId, pin }),
     }),
 
+  // Permanent Friends & Contacts
+  listFriends: () =>
+    fetchJson<{ friends: FriendContact[]; incoming: FriendContact[]; outgoing: FriendContact[] }>('/api/friends'),
+  sendFriendRequest: (data: { target_user_id?: string; target_username?: string; target_display_name?: string }) =>
+    fetchJson<{ ok: boolean; status: string; request_id: string; message?: string }>('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  respondFriendRequest: (requestId: string, decision: 'accept' | 'decline') =>
+    fetchJson<{ ok: boolean; status: string }>(`/api/friends/${requestId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+  removeFriend: (friendUserId: string) =>
+    fetchJson<{ ok: boolean }>(`/api/friends/${encodeURIComponent(friendUserId)}`, { method: 'DELETE' }),
+
+  // Turbo Direct-to-Host Kernel TCP Streaming Engine (50-115+ MB/s, Zero Browser RAM)
+  // Optional baseUrl lets you blast directly to ANY discovered SecureDrop host on your LAN!
+  turboInit: (data: { filename: string; size: number; chunk_size: number; mime?: string }, baseUrl = '') =>
+    fetchJson<{ ok: boolean; transfer_id: string; upload_token: string; filename: string; saved_dir: string }>(
+      `${baseUrl}/api/turbo/init`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  turboComplete: (transferId: string, uploadToken: string, baseUrl = '') =>
+    fetchJson<{ ok: boolean; filename: string; saved_path: string; avg_speed_bps: number }>(
+      `${baseUrl}/api/turbo/${transferId}/complete`,
+      { method: 'POST', headers: { 'x-upload-token': uploadToken } }
+    ),
+  turboCancel: (transferId: string, uploadToken: string, baseUrl = '') =>
+    fetchJson<{ ok: boolean }>(`${baseUrl}/api/turbo/${transferId}`, {
+      method: 'DELETE',
+      headers: { 'x-upload-token': uploadToken },
+    }),
+
+  // Live Zero-Disk TCP Pipe Relay (Any Device A -> Any Device B via ~16MB RAM Ring)
+  pipeCreate: (data: { target_client_id: string; filename: string; size: number; mime?: string; chunk_size?: number }) =>
+    fetchJson<{ ok: boolean; pipe_id: string; push_token: string; chunk_size: number; chunk_count: number }>(
+      '/api/pipe/create',
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+  pipeReject: (pipeId: string) =>
+    fetchJson<{ ok: boolean }>(`/api/pipe/${pipeId}/reject`, { method: 'POST' }),
+  pipeCancel: (pipeId: string, pushToken: string) =>
+    fetchJson<{ ok: boolean }>(`/api/pipe/${pipeId}`, {
+      method: 'DELETE',
+      headers: { 'x-upload-token': pushToken },
+    }),
+
   // Admin Cockpit & Modals (Paginated 25 / 100 / 200)
   adminGetUsers: (page = 1, limit = 25, search?: string) =>
     fetchJson<any>(`/api/admin/users?page=${page}&limit=${limit}${search ? `&search=${encodeURIComponent(search)}` : ''}`),
@@ -211,11 +307,16 @@ export const api = {
       body: JSON.stringify({ role, status }),
     }),
   adminDeleteUser: (userId: string) => fetchJson<any>(`/api/admin/users/${userId}`, { method: 'DELETE' }),
-  adminGetStorageAudit: (page = 1, limit = 25, status?: string) =>
-    fetchJson<any>(`/api/storage/shares?page=${page}&limit=${limit}${status ? `&status=${status}` : ''}`),
+  adminGetStorageAudit: (page = 1, limit = 25, search?: string) =>
+    fetchJson<any>(`/api/storage/shares?page=${page}&limit=${limit}${search ? `&search=${encodeURIComponent(search)}` : ''}`),
+  adminDeleteShare: (token: string) => fetchJson<any>(`/api/storage/shares/${token}`, { method: 'DELETE' }),
+  adminClearStorage: () => fetchJson<any>('/api/storage/all', { method: 'DELETE' }),
   adminGetStorageOverview: () => fetchJson<any>('/api/storage/overview'),
   adminGetAuditLogs: (page = 1, limit = 25) => fetchJson<any>(`/api/history?page=${page}&limit=${limit}`),
   adminGetNodePulls: (page = 1, limit = 25) => fetchJson<any>(`/api/jobs?page=${page}&limit=${limit}`),
+  adminListApprovals: (history = false) => fetchJson<any>(`/api/approvals?history=${history}`),
+  adminDecideApproval: (approvalId: string, decision: 'accept' | 'reject') =>
+    fetchJson<any>(`/api/approvals/${approvalId}/${decision}`, { method: 'POST' }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -242,4 +343,12 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(i === 0 ? 0 : 1)) + ' ' + sizes[i];
 }
