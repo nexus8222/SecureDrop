@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import { api, copyTextToClipboard } from '../api';
 import { DirectShareInboxItem } from '../types';
+import { useWS } from '../ws';
 
 export const DirectSharesTerminal: React.FC = () => {
+  const { subscribe } = useWS();
   const [shares, setShares] = useState<DirectShareInboxItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeClip, setActiveClip] = useState<{ title: string; sender: string; text: string } | null>(null);
@@ -34,25 +36,12 @@ export const DirectSharesTerminal: React.FC = () => {
 
   useEffect(() => {
     fetchInbox();
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'direct_share_received') {
-            fetchInbox();
-          }
-        } catch {}
-      };
-    } catch {}
-    return () => {
-      if (ws) ws.close();
-    };
-  }, []);
+    return subscribe((data) => {
+      if (data.type === 'direct_share_received') {
+        fetchInbox();
+      }
+    });
+  }, [subscribe]);
 
   const handleOpenClipboardShare = async (item: DirectShareInboxItem) => {
     try {

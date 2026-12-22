@@ -11,13 +11,18 @@ import {
   ShieldCheck,
   Sun,
   Moon,
-  LogOut,
   ChevronLeft,
   ChevronRight,
   Shield,
   HardDrive,
+  Wifi,
+  WifiOff,
+  Lock,
 } from 'lucide-react';
 import { AuthStatus } from '../types';
+import { useWS } from '../ws';
+import { formatBytes } from '../api';
+import { hasSubtleCrypto } from '../crypto';
 
 interface NavbarProps {
   activeTab: string;
@@ -40,9 +45,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   collapsed,
   setCollapsed,
 }) => {
+  const { status: wsStatus, onlineDevices, incomingFriendRequests } = useWS();
   const user = auth?.user;
   const isGuest = user?.role === 'guest';
   const isAdmin = auth?.is_admin || user?.role === 'admin';
+  const otherOnlineCount = onlineDevices.filter((d) => !d.is_self).length;
+  const radarBadgeCount = otherOnlineCount + incomingFriendRequests.length;
 
   const quotaLimit = user?.storage_quota_bytes;
   const quotaUsed = user?.storage_used_bytes || 0;
@@ -54,23 +62,14 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'inbox', label: 'Direct Shares', icon: Inbox },
     { id: 'shares', label: 'Hosted Shares', icon: FolderSync },
     { id: 'rooms', label: 'Live Drop-Boxes', icon: Layers },
-    { id: 'radar', label: 'LAN Radar & Chat', icon: Radio },
-    { id: 'clipboard', label: 'Secure Notepad', icon: Clipboard },
+    { id: 'radar', label: 'Nearby Radar', icon: Radio, badge: radarBadgeCount > 0 ? radarBadgeCount : undefined },
+    { id: 'clipboard', label: 'Shared Clipboard', icon: Clipboard },
     { id: 'gallery', label: 'Media Gallery', icon: ImageIcon },
     ...(isAdmin ? [{ id: 'admin', label: 'Admin Cockpit', icon: ShieldCheck }] : []),
   ];
 
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
   return (
     <>
-      {/* Topbar */}
       <header className="h-16 border-b border-surface-200 dark:border-surface-800 bg-white/80 dark:bg-surface-900/80 backdrop-blur-md px-4 flex items-center justify-between sticky top-0 z-40">
         <div className="flex items-center gap-3">
           <button
@@ -94,11 +93,30 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* User Badges & Topbar Controls */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* Mesh Connection Indicator */}
+          <button
+            onClick={() => setActiveTab('radar')}
+            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono transition-colors ${
+              wsStatus === 'connected'
+                ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                : 'border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+            }`}
+            title="Live LAN Mesh WebSocket Status"
+          >
+            {wsStatus === 'connected' ? <Wifi size={12} /> : <WifiOff size={12} />}
+            <span>
+              {wsStatus === 'connected'
+                ? otherOnlineCount > 0
+                  ? `${otherOnlineCount} nearby`
+                  : 'Mesh Ready'
+                : 'Reconnecting...'}
+            </span>
+          </button>
+
           {/* Storage Quota Gauge */}
           {user && (
-            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 text-xs font-mono">
+            <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-lg border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 text-xs font-mono">
               <HardDrive size={13} className="text-surface-400" />
               <span>
                 {formatBytes(quotaUsed)} / {quotaLimit ? formatBytes(quotaLimit) : 'Unlimited'}
@@ -114,10 +132,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           )}
 
-          {/* User Account / Role Badge */}
+          {/* User Badge */}
           <div className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-surface-100 dark:bg-surface-800/60 border border-surface-200 dark:border-surface-700/50 text-xs">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span className="font-medium truncate max-w-[140px] text-surface-700 dark:text-surface-300">
+            <span className="font-medium truncate max-w-[120px] sm:max-w-[140px] text-surface-700 dark:text-surface-300">
               {user ? (isGuest ? `Guest: ${user.username}` : user.display_name || user.username) : 'Connecting...'}
             </span>
             <span
@@ -133,7 +151,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             </span>
           </div>
 
-          {/* Theme Switcher (Only in Topbar) */}
           <button
             onClick={toggleTheme}
             className="p-2 rounded-lg border border-surface-200 dark:border-surface-800 hover:bg-surface-100 dark:hover:bg-surface-800 text-surface-600 dark:text-surface-400 transition-colors"
@@ -142,24 +159,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
-          {/* Logout Button with Exit Door Symbol */}
           {auth?.authenticated && (
             <button
               onClick={onLogout}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium transition-colors"
               title="Sign Out of Session"
             >
-              {/* Door SVG symbol */}
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M13 4h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3" />
                 <path d="M2 20h20" />
                 <path d="M13 20V4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v16" />
@@ -171,7 +177,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </header>
 
-      {/* Sidebar Navigation */}
       <aside
         className={`fixed top-16 bottom-0 left-0 z-30 transition-all duration-200 border-r border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-900/60 backdrop-blur-md flex flex-col justify-between py-4 ${
           collapsed ? 'w-16' : 'w-56'
@@ -185,28 +190,43 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
                   active
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
                     : 'text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-800/60 hover:text-surface-900 dark:hover:text-surface-100'
                 }`}
                 title={item.label}
               >
-                <Icon size={18} className={active ? 'text-emerald-600 dark:text-emerald-400' : ''} />
-                {!collapsed && <span>{item.label}</span>}
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon size={18} className={active ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'shrink-0'} />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </span>
+                {!collapsed && item.badge !== undefined && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        {/* Security Status Footnote */}
         {!collapsed && (
           <div className="px-4 py-2 border-t border-surface-200 dark:border-surface-800/80 text-[11px] text-surface-500 flex flex-col gap-1">
             <span className="flex items-center gap-1.5 font-medium text-surface-700 dark:text-surface-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Air-Gapped Intranet
+              <Lock size={11} className={hasSubtleCrypto ? 'text-emerald-500' : 'text-amber-500'} />
+              {hasSubtleCrypto ? 'Zero-Knowledge E2EE' : 'Server AES-GCM Mode'}
             </span>
-            <span className="font-mono text-[10px]">E2EE + BLAKE2b Chunks</span>
+            {!hasSubtleCrypto && (
+              <a
+                href="/api/tls/ca.crt"
+                className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline"
+                title="Download Local LAN Root CA to enable HTTPS WebCrypto on LAN IPs"
+              >
+                Get Local HTTPS CA Cert →
+              </a>
+            )}
+            <span className="font-mono text-[10px]">Multi-Worker + WebRTC P2P</span>
           </div>
         )}
       </aside>

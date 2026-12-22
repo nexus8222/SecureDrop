@@ -17,12 +17,14 @@ import {
 } from 'lucide-react';
 import { api, copyTextToClipboard } from '../api';
 import { AuthStatus, ClipboardItem, GroupItem } from '../types';
+import { useWS } from '../ws';
 
 interface ClipboardTerminalProps {
   auth: AuthStatus | null;
 }
 
 export const ClipboardTerminal: React.FC<ClipboardTerminalProps> = ({ auth }) => {
+  const { subscribe } = useWS();
   const isLoggedIn = Boolean(auth?.authenticated);
 
   const [items, setItems] = useState<ClipboardItem[]>([]);
@@ -82,34 +84,20 @@ export const ClipboardTerminal: React.FC<ClipboardTerminalProps> = ({ auth }) =>
     }
   }, [auth?.user?.id, isLoggedIn, fetchClipboard, fetchGroups]);
 
-  // Real-time WebSocket updates for LAN shared clipboard
+  // Real-time shared WebSocket updates for LAN shared clipboard
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    let ws: WebSocket | null = null;
-
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'clipboard_shared' && data.item) {
-            const incoming: ClipboardItem = data.item;
-            setItems((prev) => {
-              const filtered = prev.filter((x) => x.id !== incoming.id);
-              return [incoming, ...filtered];
-            });
-          } else if (data.type === 'clipboard_deleted' && data.id) {
-            setItems((prev) => prev.filter((x) => x.id !== data.id));
-          }
-        } catch {}
-      };
-    } catch {}
-
-    return () => {
-      if (ws) ws.close();
-    };
-  }, []);
+    return subscribe((data) => {
+      if (data.type === 'clipboard_shared' && data.item) {
+        const incoming: ClipboardItem = data.item;
+        setItems((prev) => {
+          const filtered = prev.filter((x) => x.id !== incoming.id);
+          return [incoming, ...filtered];
+        });
+      } else if (data.type === 'clipboard_deleted' && data.id) {
+        setItems((prev) => prev.filter((x) => x.id !== data.id));
+      }
+    });
+  }, [subscribe]);
 
   // Global paste detector when on the Clipboard view -> triggers Interactive Share Prompt
   useEffect(() => {
