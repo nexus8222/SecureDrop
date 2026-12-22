@@ -1,9 +1,27 @@
 {
-  "name": "SecureDrop LAN",
+  "name": "SecureDrop LAN Enterprise",
   "short_name": "SecureDrop",
-  "start_url": "/",
+  "description": "High-speed air-gapped LAN file sharing, P2P mesh & encrypted collaboration",
+  "start_url": "/send",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#08111f",
-  "theme_color": "#37d3ff",
-  "icons": []
+  "background_color": "#09090b",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/send",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
 }
