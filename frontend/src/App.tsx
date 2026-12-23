@@ -12,6 +12,7 @@ import { LiveRoomsTerminal } from './components/LiveRoomsTerminal';
 import { RadarChatTerminal } from './components/RadarChatTerminal';
 import { ClipboardTerminal } from './components/ClipboardTerminal';
 import { MediaGalleryTerminal } from './components/MediaGalleryTerminal';
+import { ToolsHubTerminal } from './components/ToolsHubTerminal';
 import { AdminCockpit } from './components/AdminCockpit';
 import { OneToOneChatModal } from './components/OneToOneChatModal';
 import {
@@ -26,9 +27,11 @@ import {
   UserPlus,
   Check,
   HardDrive,
+  Monitor,
+  Camera,
 } from 'lucide-react';
 
-const validTabs = ['send', 'receive', 'inbox', 'shares', 'rooms', 'radar', 'clipboard', 'gallery', 'admin'];
+const validTabs = ['send', 'receive', 'inbox', 'shares', 'rooms', 'radar', 'clipboard', 'gallery', 'tools', 'admin'];
 
 export const App: React.FC = () => {
   const {
@@ -54,6 +57,46 @@ export const App: React.FC = () => {
 
   // Global floating DM chat window (can be launched from ANY floating notification!)
   const [globalChatTarget, setGlobalChatTarget] = useState<{ id: string; name: string } | null>(null);
+
+  // Incoming WebRTC Screen Cast viewer + Continuity Camera capture modal
+  const [incomingCastFrom, setIncomingCastFrom] = useState<{ clientId: string; name: string } | null>(null);
+  const castVideoRef = useRef<HTMLVideoElement | null>(null);
+  const castRecvPcRef = useRef<RTCPeerConnection | null>(null);
+  const [cameraReqFrom, setCameraReqFrom] = useState<{ clientId: string; name: string } | null>(null);
+
+  useEffect(() => {
+    return subscribeWS(async (msg) => {
+      if (msg.type === 'cast_offer' && msg.payload) {
+        setIncomingCastFrom({ clientId: msg.from_client_id, name: msg.from_name || 'LAN Peer' });
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        castRecvPcRef.current = pc;
+        pc.ontrack = (ev) => {
+          if (castVideoRef.current && ev.streams[0]) {
+            castVideoRef.current.srcObject = ev.streams[0];
+          }
+        };
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            sendWS({ type: 'cast_ice', target_client_id: msg.from_client_id, payload: ev.candidate });
+          }
+        };
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.payload));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendWS({ type: 'cast_answer', target_client_id: msg.from_client_id, payload: answer });
+      } else if (msg.type === 'cast_ice' && castRecvPcRef.current && msg.payload) {
+        try {
+          await castRecvPcRef.current.addIceCandidate(new RTCIceCandidate(msg.payload));
+        } catch {}
+      } else if (msg.type === 'cast_stop') {
+        castRecvPcRef.current?.close();
+        castRecvPcRef.current = null;
+        setIncomingCastFrom(null);
+      } else if (msg.type === 'camera_request') {
+        setCameraReqFrom({ clientId: msg.from_client_id, name: msg.from_name || 'Host PC' });
+      }
+    });
+  }, [subscribeWS, sendWS]);
 
   const [shareRouteToken, setShareRouteToken] = useState<string | undefined>(() => {
     const parts = window.location.pathname.replace(/^\/+/, '').split('/');
@@ -448,6 +491,7 @@ export const App: React.FC = () => {
           {activeTab === 'radar' && <RadarChatTerminal auth={auth} onQuickSendP2P={handleQuickSendP2P} />}
           {activeTab === 'clipboard' && <ClipboardTerminal auth={auth} />}
           {activeTab === 'gallery' && <MediaGalleryTerminal />}
+          {activeTab === 'tools' && <ToolsHubTerminal auth={auth} />}
           {activeTab === 'admin' &&
             (isAdmin ? (
               <AdminCockpit />
@@ -526,6 +570,19 @@ export const App: React.FC = () => {
                 {n.body}
               </p>
 
+              {n.kind === 'clipboard_image' && n.imageUrl && (
+                <div className="pl-10 space-y-1.5">
+                  <img src={n.imageUrl} alt={n.body} className="w-full max-h-32 object-cover rounded-lg border border-surface-200 dark:border-surface-700" />
+                  <a
+                    href={n.imageUrl}
+                    download={n.body}
+                    className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold hover:underline"
+                  >
+                    <Download size={11} /> Download Screenshot
+                  </a>
+                </div>
+              )}
+
               {n.kind === 'chat' && (
                 <div className="flex justify-end gap-2 pl-10">
                   <button
@@ -566,6 +623,75 @@ export const App: React.FC = () => {
           myName={auth?.user?.display_name || auth?.user?.username || 'Local Peer'}
           onClose={() => setGlobalChatTarget(null)}
         />
+      )}
+
+      {/* Incoming Live WebRTC Screen Cast Viewer Modal */}
+      {incomingCastFrom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-surface-900 border border-blue-500/40 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl">
+            <div className="p-3 border-b border-surface-800 flex items-center justify-between text-xs text-white">
+              <span className="font-bold flex items-center gap-2">
+                <Monitor size={15} className="text-blue-400" />
+                Live Screen Cast from {incomingCastFrom.name}
+              </span>
+              <button
+                onClick={() => {
+                  castRecvPcRef.current?.close();
+                  castRecvPcRef.current = null;
+                  setIncomingCastFrom(null);
+                }}
+                className="p-1 text-surface-400 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <video ref={castVideoRef} autoPlay playsInline muted className="w-full max-h-[75vh] bg-black" />
+          </div>
+        </div>
+      )}
+
+      {/* Continuity Camera Request Modal (Works on iOS & Android over HTTP or HTTPS!) */}
+      {cameraReqFrom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="bg-white dark:bg-surface-900 border border-emerald-500/40 rounded-2xl p-6 max-w-sm w-full space-y-4 shadow-2xl text-center">
+            <Camera size={32} className="mx-auto text-emerald-500" />
+            <h3 className="font-bold text-base">Continuity Camera Request</h3>
+            <p className="text-xs text-surface-500">
+              <strong>{cameraReqFrom.name}</strong> requested a quick photo from your camera.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setCameraReqFrom(null)}
+                className="flex-1 py-2 rounded-lg border border-surface-300 dark:border-surface-700 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <label className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+                Open Camera
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      sendWS({
+                        type: 'camera_photo',
+                        target_client_id: cameraReqFrom.clientId,
+                        payload: { dataUrl: String(reader.result || '') },
+                      });
+                      setCameraReqFrom(null);
+                    };
+                    reader.readAsDataURL(f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Global Incoming Live Zero-Disk TCP Pipe Offer Modal (Works on ALL Browsers / 10GB+!) */}

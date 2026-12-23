@@ -18,6 +18,7 @@ import {
   Wifi,
   WifiOff,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 import { AuthStatus } from '../types';
 import { useWS } from '../ws';
@@ -65,6 +66,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'radar', label: 'Nearby Radar', icon: Radio, badge: radarBadgeCount > 0 ? radarBadgeCount : undefined },
     { id: 'clipboard', label: 'Shared Clipboard', icon: Clipboard },
     { id: 'gallery', label: 'Media Gallery', icon: ImageIcon },
+    { id: 'tools', label: 'Apex Lab', icon: Sparkles },
     ...(isAdmin ? [{ id: 'admin', label: 'Admin Cockpit', icon: ShieldCheck }] : []),
   ];
 
@@ -88,7 +90,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="font-bold tracking-tight text-sm md:text-base leading-none">
                 SecureDrop <span className="text-emerald-600 dark:text-emerald-400">LAN</span>
               </span>
-              <span className="text-[10px] text-surface-500 uppercase tracking-widest font-mono">v2.5 Enterprise</span>
+              <span className="text-[10px] text-surface-500 uppercase tracking-widest font-mono">v3.0 Apex</span>
             </div>
           </div>
         </div>
