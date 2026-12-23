@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from securedrop.crypto_v3 import hash_password_v3, verify_password_v3
 from securedrop.discovery import (
     DiscoveryService,
     MULTICAST_GROUP,
@@ -47,9 +48,10 @@ from securedrop.discovery import (
     get_subnet_broadcasts,
 )
 from securedrop.tls import ensure_lan_tls_certs
+from securedrop.v3_router import build_v3_router
 
 APP_NAME = "SecureDrop LAN"
-APP_VERSION = "2.5.0"
+APP_VERSION = "3.0.0"
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
 STATIC_DIR = ROOT / "static"
@@ -1243,20 +1245,20 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Permissions-Policy"] = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "script-src 'self' blob:; "
         "worker-src 'self' blob:; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; "
-        "media-src 'self' blob:; "
+        "media-src 'self' blob: mediastream:; "
         "connect-src 'self' ws: wss:; "
         "object-src 'none'; "
         "frame-ancestors 'self'; "
         "base-uri 'self'"
     )
-    if request.url.path in ("/", "/send", "/receive", "/inbox", "/shares", "/rooms", "/radar", "/peers", "/clipboard", "/gallery", "/admin", "/dashboard", "/sw.js") or request.url.path.startswith("/share/"):
+    if request.url.path in ("/", "/send", "/receive", "/inbox", "/shares", "/rooms", "/radar", "/peers", "/clipboard", "/gallery", "/tools", "/admin", "/dashboard", "/sw.js") or request.url.path.startswith("/share/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -1293,22 +1295,11 @@ def _compute_cred_fingerprint(password_hash: str, ip: str, user_agent: str) -> s
 
 
 def hash_user_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
-    if not salt:
-        salt = b64url(secrets.token_bytes(16))
-    digest = hashlib.pbkdf2_hmac("sha256", (password or "").encode(), salt.encode(), 100_000).hex()
-    return f"pbkdf2:sha256:100000${digest}", salt
+    return hash_password_v3(password, salt)
 
 
 def verify_user_password(password: str, salt: str, expected_hash: str) -> bool:
-    if not salt or not expected_hash:
-        return False
-    if expected_hash.startswith("pbkdf2:sha256:100000$"):
-        expected_digest = expected_hash.split("$", 1)[1]
-        digest = hashlib.pbkdf2_hmac("sha256", (password or "").encode(), salt.encode(), 100_000).hex()
-        return secrets.compare_digest(digest, expected_digest)
-    # Backward compatibility with legacy unsalted/single-round SHA-256
-    legacy_digest = hashlib.sha256((salt + ":" + (password or "")).encode()).hexdigest()
-    return secrets.compare_digest(legacy_digest, expected_hash)
+    return verify_password_v3(password, salt, expected_hash)
 
 
 def admin_configured() -> bool:
@@ -1839,6 +1830,11 @@ async def gallery_page() -> FileResponse:
     return serve_spa()
 
 
+@app.get("/tools", response_class=HTMLResponse)
+async def tools_page() -> FileResponse:
+    return serve_spa()
+
+
 @app.get("/admin", response_class=HTMLResponse)
 async def admin_page() -> FileResponse:
     return serve_spa()
@@ -2269,6 +2265,14 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "rtc_offer",
             "rtc_answer",
             "rtc_ice",
+            "cast_offer",
+            "cast_answer",
+            "cast_ice",
+            "cast_stop",
+            "camera_request",
+            "camera_photo",
+            "device_ring",
+            "wormhole_msg",
         }
 
         while True:
@@ -5601,8 +5605,31 @@ async def expired_shares_reaper() -> None:
             pass
 
 
+def _mount_v3_router() -> None:
+    keys_dir = STORAGE_DIR / "keys"
+    direct_drops = PULL_DIR / "direct_drops"
+    router = build_v3_router(
+        db=db,
+        direct_drops_dir=direct_drops,
+        storage_dir=STORAGE_DIR,
+        chunk_dir=CHUNK_DIR,
+        keys_dir=keys_dir,
+        resolve_actor=_resolve_actor,
+        is_admin_request=is_admin_request,
+        require_admin=require_admin,
+        broadcast_coro=ws_manager.broadcast,
+        get_local_ips=get_local_ips,
+        web_port_getter=lambda: getattr(app.state, "web_port", DEFAULT_WEB_PORT),
+        version=APP_VERSION,
+    )
+    app.include_router(router)
+
+
+_mount_v3_router()
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="SecureDrop LAN v2.5")
+    parser = argparse.ArgumentParser(description="SecureDrop LAN v3.0 Apex")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=DEFAULT_WEB_PORT)
     parser.add_argument("--tcp-port", type=int, default=DEFAULT_TCP_PORT)
