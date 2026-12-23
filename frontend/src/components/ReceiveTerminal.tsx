@@ -141,9 +141,61 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
   }, [pin, fetchShareByPin]);
 
   const handleTokenLookup = async () => {
-    if (!tokenInput.trim()) return;
+    const raw = tokenInput.trim();
+    if (!raw) return;
     setTicket(undefined);
-    await loadByToken(tokenInput.trim());
+    setError(null);
+
+    // 1. RAM-Only Burn-After-Read Drop (`ram_...`)
+    if (raw.startsWith('ram_')) {
+      setLoading(true);
+      try {
+        const res = await api.ramDropRead(raw);
+        setShareData({
+          token: raw,
+          pin: '',
+          title: res.burned ? 'RAM Drop (Burned After Read!)' : 'RAM Ephemeral Drop',
+          mode: 'clipboard',
+          status: 'open',
+          created_at: Math.floor(Date.now() / 1000),
+          downloads: 1,
+          clipboard: {
+            id: raw,
+            text: res.text,
+            char_count: res.text.length,
+            line_count: res.text.split('\n').length,
+            created_at: Math.floor(Date.now() / 1000),
+          },
+        });
+      } catch (err: any) {
+        setError(err.message || 'RAM drop expired or already burned');
+        setShareData(null);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // 2. PAKE Wormhole Word-Phrase Code (`42-cobalt-otter`)
+    if (/^\d{2}-[a-z]+-[a-z]+$/i.test(raw)) {
+      setLoading(true);
+      try {
+        const wh = await api.wormholeGet(raw);
+        if (wh.metadata?.token) {
+          if (wh.metadata.key) setDecryptKey(wh.metadata.key);
+          await loadByToken(wh.metadata.token);
+          return;
+        }
+        setError(`Wormhole "${raw}" is active (claimed: ${wh.claimed ? 'yes' : 'no'}).`);
+      } catch (err: any) {
+        setError(err.message || 'Wormhole code not found or expired');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    await loadByToken(raw);
   };
 
   const handleUnlockShare = async (e: React.FormEvent) => {
@@ -361,12 +413,12 @@ export const ReceiveTerminal: React.FC<ReceiveTerminalProps> = ({ initialToken }
           <div className="space-y-4">
             <div className="p-4 rounded-xl border border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-950 space-y-3">
               <span className="text-xs font-semibold text-surface-700 dark:text-surface-300">
-                Or Lookup by Share Token
+                Or Lookup by Token, RAM Drop, or Wormhole Code
               </span>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. 14-char share token"
+                  placeholder="token, ram_xxx, or 42-cobalt-otter"
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
                   onKeyDown={(e) => {

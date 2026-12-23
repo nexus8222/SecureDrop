@@ -14,10 +14,12 @@ import {
   Gauge,
   Radio,
   Rocket,
+  Sparkles,
 } from 'lucide-react';
 import { api, copyTextToClipboard, formatBytes, saveLocalShareKey } from '../api';
 import { AuthStatus, GroupItem, OnlineDevice, PeerDevice } from '../types';
 import { generateAesKey, cryptoPool, hasSubtleCrypto } from '../crypto';
+import { computeQuickCasId, maybeGzipBlob, applyQosThrottle } from '../e2ee';
 import { useWS } from '../ws';
 import { createP2PSender, P2PProgress } from '../p2p';
 
@@ -47,6 +49,10 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
   // Performance tuning controls
   const [parallelStreams, setParallelStreams] = useState<number>(6);
   const [chunkSizeMB, setChunkSizeMB] = useState<number>(8);
+  const [qosCapMBps, setQosCapMBps] = useState<number>(0);
+  const [autoCompress, setAutoCompress] = useState<boolean>(true);
+  const [preserveFolderTree, setPreserveFolderTree] = useState<boolean>(true);
+  const [autoPilotMsg, setAutoPilotMsg] = useState<string | null>(null);
 
   // Transport mode: 'turbo' (fastest kernel TCP direct to host disk) | 'relay' (PIN/Link/QR share) | 'p2p' (Direct to any user)
   const [transportMode, setTransportMode] = useState<'turbo' | 'relay' | 'p2p'>(initialP2PTarget ? 'p2p' : 'turbo');
@@ -75,6 +81,9 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
   const [paused, setPaused] = useState(false);
   const [overallProgress, setOverallProgress] = useState(0);
   const [uploadSpeed, setUploadSpeed] = useState('0 B/s');
+  const [speedHistory, setSpeedHistory] = useState<number[]>([]);
+  const [resumeBanner, setResumeBanner] = useState<string | null>(null);
+  const [networkHint, setNetworkHint] = useState<string | null>(null);
   const [etaText, setEtaText] = useState('--');
   const [activeShareData, setActiveShareData] = useState<any | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -100,6 +109,9 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
       api.listGroups().then((res) => setGroups(res.groups || [])).catch(() => {});
     }
     api.listPeers().then((res) => setLanNodes(res.peers || [])).catch(() => {});
+    api.v3Telemetry().then((t) => {
+      if (t?.network?.hint) setNetworkHint(t.network.hint);
+    }).catch(() => {});
   }, [auth]);
 
   useEffect(() => {
@@ -319,7 +331,29 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
     });
   };
 
-  // Turbo Direct-to-Host Kernel TCP Engine (zero JS copy, 6 parallel TCP streams, lock-free os.pwrite on host)
+  // Auto-Pilot: inspect payload size, LAN peers, and link hints to pick optimal engine
+  const handleAutoPilot = () => {
+    const hasBig = totalSize >= 100 * 1024 * 1024;
+    const isCompressible = files.some((f) => /\.(txt|log|json|csv|xml|md|py|ts|tsx|js|css|html|sql|tar)$/i.test(f.name));
+    if (nearbyDevices.length > 0 && files.length > 0 && totalSize >= 50 * 1024 * 1024) {
+      setTransportMode('p2p');
+      setPeerEngine('pipe');
+      setSelectedP2PClientId((prev) => prev || nearbyDevices[0].client_id);
+      setAutoPilotMsg(`Auto-Pilot selected Live TCP Pipe to ${nearbyDevices[0].display_name} (0 server disk, fastest peer path).`);
+      return;
+    }
+    setTransportMode('turbo');
+    const streams = hasBig ? 8 : 6;
+    const chunkMB = totalSize >= 1024 * 1024 * 1024 ? 16 : 8;
+    setParallelStreams(streams);
+    setChunkSizeMB(chunkMB);
+    setAutoCompress(isCompressible);
+    setAutoPilotMsg(
+      `Auto-Pilot tuned Turbo TCP: ${streams}x streams, ${chunkMB} MB chunks${isCompressible ? ', gzip auto-compress ON' : ''}.`
+    );
+  };
+
+  // Resumable Turbo Direct-to-Host Kernel TCP Engine v3 (`.trb.state` bitmap + CAS dedup + gzip + QoS + folder tree!)
   const handleStartTurbo = async () => {
     if (files.length === 0) return;
     const ac = new AbortController();
@@ -327,11 +361,14 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
     setUploading(true);
     setPaused(false);
     setTurboResult(null);
+    setResumeBanner(null);
+    setSpeedHistory([]);
     setOverallProgress(0);
     setUploadSpeed('0 B/s');
     setEtaText('--');
 
     const base = targetHostUrl.replace(/\/+$/, '');
+    const isLocalHost = !base;
     const startTime = performance.now();
     let bytesUploaded = 0;
     let totalChunksAll = files.reduce((acc, f) => acc + (Math.ceil(f.size / chunkSizeBytes) || 1), 0);
@@ -340,94 +377,170 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
     const completedFiles: { filename: string; savedPath: string; avgSpeedBps: number }[] = [];
 
     try {
+      // Folder Tree Upload mode when picking a folder & preserveFolderTree is enabled
+      const hasFolderPaths = preserveFolderTree && files.some((f) => Boolean((f as any).webkitRelativePath));
+      if (hasFolderPaths) {
+        const rootFolder = (((files[0] as any).webkitRelativePath || '').split('/')[0] || 'uploaded_folder').trim();
+        let fileDone = 0;
+        for (const file of files) {
+          if (ac.signal.aborted) throw new Error('Transfer cancelled');
+          const relFull = String((file as any).webkitRelativePath || file.name);
+          const relPath = relFull.includes('/') ? relFull.split('/').slice(1).join('/') : file.name;
+          const res = await fetch(
+            `${base}/api/v3/folder/upload?folder=${encodeURIComponent(rootFolder)}&path=${encodeURIComponent(relPath)}`,
+            { method: 'PUT', body: file, headers: { 'Content-Type': 'application/octet-stream' }, signal: ac.signal }
+          );
+          if (!res.ok) throw new Error(`Folder upload HTTP ${res.status}`);
+          bytesUploaded += file.size;
+          fileDone++;
+          const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
+          const speed = bytesUploaded / elapsed;
+          setOverallProgress(totalSize > 0 ? Math.min(100, Math.round((bytesUploaded / totalSize) * 100)) : 100);
+          setUploadSpeed(`${formatBytes(speed)}/s`);
+          setChunkMap({ total: files.length, uploaded: fileDone });
+          await applyQosThrottle(bytesUploaded, qosCapMBps, startTime);
+        }
+        const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
+        completedFiles.push({
+          filename: `${rootFolder}/ (${files.length} files)`,
+          savedPath: `direct_drops/${rootFolder}/`,
+          avgSpeedBps: bytesUploaded / elapsed,
+        });
+        setTurboResult(completedFiles);
+        setUploading(false);
+        return;
+      }
+
       for (const file of files) {
         if (ac.signal.aborted) throw new Error('Transfer cancelled');
-        const initRes = await api.turboInit(
+
+        // Instant Content-Addressable Deduplication (CAS) check on local host
+        let casId: string | null = null;
+        if (isLocalHost) {
+          try {
+            casId = await computeQuickCasId(file);
+            const hit = await api.casCheck(casId, file.name, file.size);
+            if (hit.hit) {
+              setResumeBanner(`⚡ Instant CAS Dedup Hit! "${file.name}" already exists as "${hit.existing_filename}".`);
+              bytesUploaded += file.size;
+              uploadedChunksAll += Math.ceil(file.size / chunkSizeBytes) || 1;
+              setOverallProgress(totalSize > 0 ? Math.min(100, Math.round((bytesUploaded / totalSize) * 100)) : 100);
+              setChunkMap({ total: totalChunksAll, uploaded: uploadedChunksAll });
+              completedFiles.push({
+                filename: file.name,
+                savedPath: hit.saved_path || hit.existing_filename || file.name,
+                avgSpeedBps: file.size / 0.1,
+              });
+              continue;
+            }
+          } catch {}
+        }
+
+        const fingerprint = `${file.name}:${file.size}:${file.lastModified}`;
+        const initRes = await api.turboV3Resume(
           {
             filename: file.name,
             size: file.size,
             chunk_size: chunkSizeBytes,
+            fingerprint,
             mime: file.type || 'application/octet-stream',
           },
           base
         );
 
-        const { transfer_id, upload_token } = initRes;
-        const chunkCount = Math.ceil(file.size / chunkSizeBytes) || 1;
-        let cursor = 0;
-        const workers = Math.min(Math.max(1, parallelStreams), Math.max(1, chunkCount));
-
-        try {
-          await Promise.all(
-            Array.from({ length: workers }, async () => {
-              while (true) {
-                if (ac.signal.aborted) throw new Error('Transfer cancelled');
-                while (pausedRef.current) {
-                  if (ac.signal.aborted) throw new Error('Transfer cancelled');
-                  await new Promise((r) => setTimeout(r, 200));
-                }
-                const cIdx = cursor++;
-                if (cIdx >= chunkCount) break;
-                const start = cIdx * chunkSizeBytes;
-                const end = Math.min(start + chunkSizeBytes, file.size);
-                const blob = file.slice(start, end);
-                const len = blob.size;
-
-                let retries = 0;
-                let ok = false;
-                while (!ok && retries < 4) {
-                  if (ac.signal.aborted) throw new Error('Transfer cancelled');
-                  try {
-                    const res = await fetch(`${base}/api/turbo/${transfer_id}/chunk/${cIdx}`, {
-                      method: 'PUT',
-                      headers: {
-                        'x-upload-token': upload_token,
-                        'x-chunk-offset': String(start),
-                        'Content-Type': 'application/octet-stream',
-                      },
-                      body: blob,
-                      signal: ac.signal,
-                    });
-                    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-                    ok = true;
-                  } catch (err) {
-                    if (ac.signal.aborted) throw new Error('Transfer cancelled');
-                    retries++;
-                    if (retries >= 4) throw err;
-                    await new Promise((r) => setTimeout(r, 300 * retries));
-                  }
-                }
-
-                uploadedChunksAll++;
-                bytesUploaded += len;
-                const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
-                const speed = bytesUploaded / elapsed;
-                const remaining = Math.max(0, totalSize - bytesUploaded);
-                setOverallProgress(totalSize > 0 ? Math.min(100, Math.round((bytesUploaded / totalSize) * 100)) : 100);
-                setUploadSpeed(`${formatBytes(speed)}/s`);
-                setEtaText(formatEta(speed > 0 ? remaining / speed : 0));
-                setChunkMap({ total: totalChunksAll, uploaded: uploadedChunksAll });
-              }
-            })
-          );
-
-          const done = await api.turboComplete(transfer_id, upload_token, base);
-          completedFiles.push({
-            filename: done.filename,
-            savedPath: done.saved_path,
-            avgSpeedBps: done.avg_speed_bps,
-          });
-        } catch (err) {
-          api.turboCancel(transfer_id, upload_token, base).catch(() => {});
-          throw err;
+        const { transfer_id, upload_token, missing_chunks, completed_chunks, resumed, chunk_size } = initRes;
+        if (resumed && completed_chunks.length > 0) {
+          setResumeBanner(`Resumed "${file.name}" — skipped ${completed_chunks.length} already-saved chunk(s)!`);
+          uploadedChunksAll += completed_chunks.length;
+          bytesUploaded += initRes.bytes_done || 0;
         }
+        const effectiveChunkSize = chunk_size || chunkSizeBytes;
+        let cursor = 0;
+        const workers = Math.min(Math.max(1, parallelStreams), Math.max(1, missing_chunks.length || 1));
+
+        await Promise.all(
+          Array.from({ length: workers }, async () => {
+            while (true) {
+              if (ac.signal.aborted) throw new Error('Transfer cancelled');
+              while (pausedRef.current) {
+                if (ac.signal.aborted) throw new Error('Transfer cancelled');
+                await new Promise((r) => setTimeout(r, 200));
+              }
+              const pos = cursor++;
+              if (pos >= missing_chunks.length) break;
+              const cIdx = missing_chunks[pos];
+              const start = cIdx * effectiveChunkSize;
+              const end = Math.min(start + effectiveChunkSize, file.size);
+              const blob = file.slice(start, end);
+              const len = blob.size;
+
+              let bodyBlob: Blob = blob;
+              let compHeader = 'none';
+              if (autoCompress) {
+                const gz = await maybeGzipBlob(blob, file.name);
+                if (gz.compressed) {
+                  bodyBlob = gz.body;
+                  compHeader = 'gzip';
+                }
+              }
+
+              let retries = 0;
+              let ok = false;
+              while (!ok && retries < 4) {
+                if (ac.signal.aborted) throw new Error('Transfer cancelled');
+                try {
+                  const res = await fetch(`${base}/api/v3/turbo/${transfer_id}/chunk/${cIdx}`, {
+                    method: 'PUT',
+                    headers: {
+                      'x-upload-token': upload_token,
+                      'x-chunk-offset': String(start),
+                      'x-compression': compHeader,
+                      'Content-Type': 'application/octet-stream',
+                    },
+                    body: bodyBlob,
+                    signal: ac.signal,
+                  });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+                  ok = true;
+                } catch (err) {
+                  if (ac.signal.aborted) throw new Error('Transfer cancelled');
+                  retries++;
+                  if (retries >= 4) throw err;
+                  await new Promise((r) => setTimeout(r, 300 * retries));
+                }
+              }
+
+              uploadedChunksAll++;
+              bytesUploaded += len;
+              await applyQosThrottle(bytesUploaded, qosCapMBps, startTime);
+              const elapsed = Math.max((performance.now() - startTime) / 1000, 0.001);
+              const speed = bytesUploaded / elapsed;
+              const remaining = Math.max(0, totalSize - bytesUploaded);
+              setOverallProgress(totalSize > 0 ? Math.min(100, Math.round((bytesUploaded / totalSize) * 100)) : 100);
+              setUploadSpeed(`${formatBytes(speed)}/s`);
+              setSpeedHistory((prev) => [...prev.slice(-29), speed / (1024 * 1024)]);
+              setEtaText(formatEta(speed > 0 ? remaining / speed : 0));
+              setChunkMap({ total: totalChunksAll, uploaded: uploadedChunksAll });
+            }
+          })
+        );
+
+        const done = await api.turboV3Complete(transfer_id, upload_token, base);
+        if (isLocalHost && casId) {
+          api.casRegister(casId, done.filename, file.size).catch(() => {});
+        }
+        completedFiles.push({
+          filename: done.filename,
+          savedPath: done.saved_path,
+          avgSpeedBps: done.avg_speed_bps,
+        });
       }
 
       setTurboResult(completedFiles);
       setUploading(false);
     } catch (err: any) {
       if (err?.message !== 'Transfer cancelled') {
-        alert(`Turbo transfer failed: ${err.message}`);
+        alert(`Turbo transfer failed (progress saved — re-click Blast to resume!): ${err.message}`);
       }
       setUploading(false);
     }
@@ -792,10 +905,25 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
                   Drag files or folders. Multi-worker parallel engine saturates Gigabit/10GbE LAN links.
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-lg text-xs font-mono bg-surface-100 dark:bg-surface-800 text-surface-700 dark:text-surface-300">
-                {files.length} {files.length === 1 ? 'file' : 'files'} ({formatBytes(totalSize)})
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAutoPilot}
+                  className="px-2.5 py-1 rounded-lg border border-violet-500/30 bg-violet-500/10 hover:bg-violet-500/20 text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center gap-1"
+                  title="Automatically choose the fastest transport, streams, chunk size, and compression"
+                >
+                  <Sparkles size={12} /> Auto-Pilot
+                </button>
+                <span className="px-2.5 py-1 rounded-lg text-xs font-mono bg-surface-100 dark:bg-surface-800 text-surface-700 dark:text-surface-300">
+                  {files.length} {files.length === 1 ? 'file' : 'files'} ({formatBytes(totalSize)})
+                </span>
+              </div>
             </div>
+            {autoPilotMsg && (
+              <div className="px-3 py-1.5 rounded-lg border border-violet-500/25 bg-violet-500/10 text-[11px] font-mono text-violet-700 dark:text-violet-300">
+                {autoPilotMsg}
+              </div>
+            )}
 
             {/* Transport Mode Switcher: Turbo TCP Direct-to-Host vs Multi-Worker Share vs WebRTC P2P */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-surface-100 dark:bg-surface-800 text-xs">
@@ -1048,6 +1176,38 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
                   />
                 </div>
 
+                {resumeBanner && (
+                  <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+                    {resumeBanner}
+                  </div>
+                )}
+
+                {speedHistory.length > 1 && (
+                  <div className="h-10 w-full rounded bg-surface-900/5 dark:bg-black/30 overflow-hidden px-1 py-1">
+                    <svg viewBox="0 0 100 30" className="w-full h-full" preserveAspectRatio="none">
+                      <polyline
+                        fill="none"
+                        stroke="#10b981"
+                        strokeWidth="2"
+                        points={speedHistory
+                          .map((val, i) => {
+                            const max = Math.max(...speedHistory, 1);
+                            const x = (i / Math.max(1, speedHistory.length - 1)) * 100;
+                            const y = 28 - (val / max) * 26;
+                            return `${x},${y}`;
+                          })
+                          .join(' ')}
+                      />
+                    </svg>
+                  </div>
+                )}
+
+                {networkHint && (
+                  <div className="text-[10px] font-mono text-surface-500">
+                    {networkHint}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-[11px] text-surface-500">
                   <span>
                     Uploaded {chunkMap.uploaded} / {chunkMap.total} chunks ({chunkSizeMB} MB each)
@@ -1104,35 +1264,74 @@ export const SendTerminal: React.FC<SendTerminalProps> = ({
             </h2>
 
             {transportMode === 'turbo' && (
-              <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-surface-50 dark:bg-surface-950 border border-surface-200 dark:border-surface-800">
-                <div>
-                  <label className="block text-[10px] uppercase font-mono text-surface-500 mb-1">
-                    TCP Streams
-                  </label>
-                  <select
-                    value={parallelStreams}
-                    onChange={(e) => setParallelStreams(Number(e.target.value))}
-                    className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 font-mono"
-                  >
-                    <option value={4}>4 Streams</option>
-                    <option value={6}>6 Streams (Max Wi-Fi)</option>
-                    <option value={8}>8 Streams (Ethernet)</option>
-                  </select>
+              <div className="space-y-3 p-3 rounded-lg bg-surface-50 dark:bg-surface-950 border border-surface-200 dark:border-surface-800">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono text-surface-500 mb-1">
+                      TCP Streams
+                    </label>
+                    <select
+                      value={parallelStreams}
+                      onChange={(e) => setParallelStreams(Number(e.target.value))}
+                      className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 font-mono"
+                    >
+                      <option value={4}>4 Streams</option>
+                      <option value={6}>6 Streams (Max Wi-Fi)</option>
+                      <option value={8}>8 Streams (Ethernet)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono text-surface-500 mb-1">
+                      Chunk Size
+                    </label>
+                    <select
+                      value={chunkSizeMB}
+                      onChange={(e) => setChunkSizeMB(Number(e.target.value))}
+                      className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 font-mono"
+                    >
+                      <option value={4}>4 MB</option>
+                      <option value={8}>8 MB (Optimal)</option>
+                      <option value={16}>16 MB (10GbE)</option>
+                    </select>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[10px] uppercase font-mono text-surface-500 mb-1">
-                    Chunk Size
+                    QoS Speed Cap (Anti-Bufferbloat)
                   </label>
                   <select
-                    value={chunkSizeMB}
-                    onChange={(e) => setChunkSizeMB(Number(e.target.value))}
+                    value={qosCapMBps}
+                    onChange={(e) => setQosCapMBps(Number(e.target.value))}
                     className="w-full px-2 py-1 text-xs rounded border border-surface-300 dark:border-surface-700 bg-white dark:bg-surface-900 font-mono"
                   >
-                    <option value={4}>4 MB</option>
-                    <option value={8}>8 MB (Optimal)</option>
-                    <option value={16}>16 MB (10GbE)</option>
+                    <option value={0}>Unlimited (Full Blast)</option>
+                    <option value={5}>5 MB/s (Gentle)</option>
+                    <option value={10}>10 MB/s</option>
+                    <option value={20}>20 MB/s</option>
+                    <option value={50}>50 MB/s</option>
                   </select>
                 </div>
+                <label className="flex items-center justify-between text-xs cursor-pointer">
+                  <span>Auto-Compress Text/Logs (gzip)</span>
+                  <input
+                    type="checkbox"
+                    checked={autoCompress}
+                    onChange={(e) => setAutoCompress(e.target.checked)}
+                    className="rounded border-surface-300 text-amber-600 focus:ring-amber-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between text-xs cursor-pointer">
+                  <span>Preserve Folder Tree</span>
+                  <input
+                    type="checkbox"
+                    checked={preserveFolderTree}
+                    onChange={(e) => setPreserveFolderTree(e.target.checked)}
+                    className="rounded border-surface-300 text-amber-600 focus:ring-amber-500"
+                  />
+                </label>
+                <p className="text-[10px] font-mono text-surface-500">
+                  CAS dedup auto-checks local host so duplicate files finish in ~0.1s.
+                </p>
               </div>
             )}
 
