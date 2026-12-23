@@ -245,7 +245,7 @@ export interface FriendContact {
 
 export interface FloatingNotification {
   id: string;
-  kind: 'chat' | 'friend_request' | 'friend_accepted';
+  kind: 'chat' | 'friend_request' | 'friend_accepted' | 'clipboard_image';
   title: string;
   body: string;
   timestamp: number;
@@ -257,4 +257,94 @@ export interface FloatingNotification {
   // For friend requests
   requestId?: string;
   fromUserId?: string;
+  // For clipboard images
+  imageUrl?: string;
+}
+
+export interface ClipboardImageItem {
+  id: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sender_name: string;
+  url: string;
+  created_at: number;
+}
+
+export interface V3Telemetry {
+  version: string;
+  crypto: {
+    hash_backend: string;
+    kdf_backend: string;
+    ed25519: boolean;
+    x25519_hkdf: boolean;
+    aes_256_gcm: boolean;
+    lz4_available: boolean;
+    zstd_available: boolean;
+    default_compression: string;
+  };
+  node_fingerprint: string;
+  resumable_sessions: number;
+  direct_drops_count: number;
+  ram_drops_active: number;
+  ram_bytes_used: number;
+  ram_bytes_limit: number;
+  active_swarms: number;
+  active_wormholes: number;
+  clipboard_images: number;
+  network: {
+    wifi_iface: string | null;
+    ssid: string | null;
+    frequency_ghz: number | null;
+    link_mbps: number | null;
+    power_save: boolean | null;
+    has_ethernet: boolean;
+    hotspot_active: boolean;
+    hotspot_ssid: string | null;
+    recommended_streams: number;
+    recommended_chunk_mb: number;
+    hint: string;
+  };
+}
+
+export interface DirectDropFile {
+  filename: string;
+  size: number;
+  modified_at: number;
+  is_archive: boolean;
+  mime: string;
+}
+
+export interface ResumableTurboSession {
+  transfer_id: string;
+  filename: string;
+  size: number;
+  completed_count: number;
+  chunk_count: number;
+  updated_at: number;
+}
+
+export interface ArchiveEntry {
+  name: string;
+  size: number;
+  compressed_size: number;
+  is_dir: boolean;
+}
+
+export interface SwarmItem {
+  swarm_id: string;
+  filename: string;
+  size: number;
+  chunk_size: number;
+  chunk_count: number;
+  peer_count: number;
+}
+
+export interface SyncFolder {
+  id: string;
+  name: string;
+  description: string;
+  file_count: number;
+  total_size: number;
+  created_at: number;
 }
