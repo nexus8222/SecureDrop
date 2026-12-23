@@ -1,0 +1,28 @@
+name: SecureDrop LAN CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt blake3 argon2-cffi zstandard lz4 PyNaCl
+      - name: Syntax check backend modules
+        run: python -m py_compile securedrop/*.py run.py tests/test_v3_suite.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build React + TypeScript frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: Run v3.0 unit crypto checks
+        run: python -c "import sys; sys.path.insert(0, '.'); from tests.test_v3_suite import test_crypto_unit; test_crypto_unit()"
