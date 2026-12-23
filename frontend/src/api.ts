@@ -6,6 +6,13 @@ import {
   DiscoveryInterface,
   GalleryMediaItem,
   FriendContact,
+  V3Telemetry,
+  DirectDropFile,
+  ResumableTurboSession,
+  ArchiveEntry,
+  SwarmItem,
+  SyncFolder,
+  ClipboardImageItem,
   GroupItem,
   GroupMember,
   CollabRoom,
@@ -297,6 +304,118 @@ export const api = {
       method: 'DELETE',
       headers: { 'x-upload-token': pushToken },
     }),
+
+  // v3.0 Apex APIs
+  v3Telemetry: () => fetchJson<V3Telemetry>('/api/v3/telemetry'),
+  turboV3Resume: (
+    data: {
+      filename: string;
+      size: number;
+      chunk_size: number;
+      fingerprint?: string;
+      mime?: string;
+      compress?: boolean;
+      e2ee?: boolean;
+    },
+    baseUrl = ''
+  ) =>
+    fetchJson<{
+      ok: boolean;
+      resumed: boolean;
+      transfer_id: string;
+      upload_token: string;
+      filename: string;
+      chunk_size: number;
+      chunk_count: number;
+      completed_chunks: number[];
+      missing_chunks: number[];
+      bytes_done: number;
+      auto_compress?: boolean;
+    }>(`${baseUrl}/api/v3/turbo/resume`, { method: 'POST', body: JSON.stringify(data) }),
+  turboV3Complete: (transferId: string, uploadToken: string, baseUrl = '') =>
+    fetchJson<{ ok: boolean; filename: string; saved_path: string; avg_speed_bps: number; merkle_root: string }>(
+      `${baseUrl}/api/v3/turbo/${transferId}/complete`,
+      { method: 'POST', headers: { 'x-upload-token': uploadToken } }
+    ),
+  turboV3Sessions: () =>
+    fetchJson<{ resumable: ResumableTurboSession[]; files: DirectDropFile[]; dir: string }>('/api/v3/turbo/sessions'),
+  turboV3DeleteFile: (filename: string) =>
+    fetchJson<{ ok: boolean; deleted: string }>(`/api/v3/turbo/file/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+  turboV3Merkle: (filename: string) =>
+    fetchJson<{ ok: boolean; filename: string; algo: string; merkle_root: string; leaf_count: number }>(
+      `/api/v3/turbo/file/${encodeURIComponent(filename)}/merkle`,
+      { method: 'POST' }
+    ),
+  ramDropCreate: (data: { title?: string; text: string; ttl_seconds?: number; burn_after_read?: boolean }) =>
+    fetchJson<{ ok: boolean; token: string; size: number; expires_at: number }>('/api/v3/ram-drop', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  ramDropRead: (token: string) =>
+    fetchJson<{ ok: boolean; token: string; text: string; burned: boolean }>(`/api/v3/ram-drop/${encodeURIComponent(token)}`),
+  swarmCreate: (filename: string, chunkSize = 4 * 1024 * 1024) =>
+    fetchJson<{ ok: boolean; swarm_id: string; filename: string; size: number; chunk_count: number }>('/api/v3/swarm/create', {
+      method: 'POST',
+      body: JSON.stringify({ source_kind: 'direct_drop', filename, chunk_size: chunkSize }),
+    }),
+  swarmList: () => fetchJson<{ swarms: SwarmItem[] }>('/api/v3/swarm'),
+  syncListFolders: () => fetchJson<{ folders: SyncFolder[] }>('/api/v3/sync/folders'),
+  syncCreateFolder: (name: string, description = '') =>
+    fetchJson<{ ok: boolean; folder_id: string; name: string }>('/api/v3/sync/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    }),
+  archiveList: (filename: string) =>
+    fetchJson<{ ok: boolean; filename: string; entry_count: number; entries: ArchiveEntry[] }>(
+      `/api/v3/archive/list?filename=${encodeURIComponent(filename)}`
+    ),
+  hotspotStatus: () => fetchJson<any>('/api/v3/hotspot/status'),
+  hotspotEnable: (band = 'a', ssid?: string, password?: string) =>
+    fetchJson<{ ok: boolean; ssid: string; password: string; band: string; qr_url: string }>('/api/v3/hotspot/enable', {
+      method: 'POST',
+      body: JSON.stringify({ band, ssid: ssid || undefined, password: password || undefined }),
+    }),
+  hotspotDisable: () => fetchJson<{ ok: boolean }>('/api/v3/hotspot/disable', { method: 'POST' }),
+  getIdentity: (nonce?: string) =>
+    fetchJson<{ algo: string; public_key_b64: string; fingerprint: string; signature_b64?: string }>(
+      `/api/v3/identity${nonce ? `?nonce=${encodeURIComponent(nonce)}` : ''}`
+    ),
+  wormholeCreate: (senderPubkey: string, metadata: Record<string, any> = {}) =>
+    fetchJson<{ ok: boolean; code: string; expires_at: number }>('/api/v3/wormhole/create', {
+      method: 'POST',
+      body: JSON.stringify({ sender_pubkey: senderPubkey, metadata }),
+    }),
+  wormholeGet: (code: string) => fetchJson<any>(`/api/v3/wormhole/${encodeURIComponent(code)}`),
+  wormholeClaim: (code: string, receiverPubkey: string) =>
+    fetchJson<any>('/api/v3/wormhole/claim', {
+      method: 'POST',
+      body: JSON.stringify({ code, receiver_pubkey: receiverPubkey }),
+    }),
+  clipboardImagePush: (filename: string, mime: string, dataB64: string) =>
+    fetchJson<{ ok: boolean; id: string; url: string }>('/api/v3/clipboard/image', {
+      method: 'POST',
+      body: JSON.stringify({ filename, mime, data_b64: dataB64 }),
+    }),
+  clipboardImageList: () => fetchJson<{ images: ClipboardImageItem[] }>('/api/v3/clipboard/images'),
+  casCheck: (casId: string, filename: string, size: number) =>
+    fetchJson<{ hit: boolean; existing_filename?: string; saved_path?: string }>('/api/v3/cas/check', {
+      method: 'POST',
+      body: JSON.stringify({ cas_id: casId, filename, size }),
+    }),
+  casRegister: (casId: string, filename: string, size: number) =>
+    fetchJson<{ ok: boolean }>('/api/v3/cas/register', {
+      method: 'POST',
+      body: JSON.stringify({ cas_id: casId, filename, size }),
+    }),
+  turboPreview: (filename: string) =>
+    fetchJson<{ ok: boolean; kind: 'text' | 'media' | 'binary'; filename: string; size: number; mime?: string; url?: string; truncated?: boolean; content?: string }>(
+      `/api/v3/turbo/preview/${encodeURIComponent(filename)}`
+    ),
+  ramDropUploadFile: (file: File) =>
+    fetchJson<{ ok: boolean; token: string; filename: string; size: number }>(
+      `/api/v3/ram-drop/upload?filename=${encodeURIComponent(file.name)}`,
+      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } }
+    ),
 
   // Admin Cockpit & Modals (Paginated 25 / 100 / 200)
   adminGetUsers: (page = 1, limit = 25, search?: string) =>

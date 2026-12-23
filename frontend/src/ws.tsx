@@ -38,6 +38,26 @@ interface WSContextValue {
 
 const WSContext = createContext<WSContextValue | null>(null);
 
+function playRingChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.18, ctx.currentTime + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + i * 0.14);
+      osc.stop(ctx.currentTime + i * 0.14 + 0.38);
+    });
+  } catch {}
+}
+
 function triggerDesktopNotification(title: string, body: string) {
   try {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -227,6 +247,24 @@ export const WSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
               );
             } else if (data.type === 'clipboard_pushed' && data.text) {
               setIncomingClipBanner({ from: data.from || 'LAN Peer', text: data.text });
+            } else if (data.type === 'clipboard_image_shared' && data.image) {
+              pushNotification({
+                id: `cimg_${data.image.id}`,
+                kind: 'clipboard_image',
+                title: `Screenshot from ${data.image.sender_name || 'LAN Peer'}`,
+                body: data.image.filename,
+                timestamp: data.image.created_at || Math.floor(Date.now() / 1000),
+                imageUrl: data.image.url,
+              });
+            } else if (data.type === 'device_ring') {
+              playRingChime();
+              pushNotification({
+                id: `ring_${Date.now()}`,
+                kind: 'friend_accepted',
+                title: 'Device Ping!',
+                body: `${data.from_name || 'Someone'} rang this device to locate it.`,
+                timestamp: Math.floor(Date.now() / 1000),
+              });
             } else if (data.type === 'turbo_progress') {
               setTurboIncoming({
                 transfer_id: data.transfer_id,
