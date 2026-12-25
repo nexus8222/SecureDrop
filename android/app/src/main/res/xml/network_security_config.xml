@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      SecureDrop operates strictly over local LAN (HTTP for max-speed kernel TCP on trusted LAN
+      OR HTTPS with pinned local Root CA from /api/tls/ca.crt).
+      Cleartext is permitted so direct private-IP LAN servers (10.x, 192.168.x, 172.16-31.x)
+      work seamlessly on Android 9+ (API 28+ blocks cleartext by default otherwise).
+      Runtime RFC1918 + Ed25519 TOFU verification is enforced in LanSecurity.kt.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

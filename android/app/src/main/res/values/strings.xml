@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SecureDrop LAN</string>
+    <string name="channel_transfers_name">Active File Transfers</string>
+    <string name="channel_transfers_desc">Live progress for Turbo TCP, Live Pipe, and Share downloads</string>
+    <string name="channel_alerts_name">LAN Alerts &amp; Chat</string>
+    <string name="channel_alerts_desc">Incoming Live TCP streams, chat messages, friend requests, and device pings</string>
+</resources>

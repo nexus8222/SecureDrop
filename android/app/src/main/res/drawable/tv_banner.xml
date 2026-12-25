@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path android:fillColor="#090D16" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#0F1B2D" android:pathData="M0,120 Q160,80 320,130 L320,180 L0,180 Z" />
+    <!-- Shield emblem -->
+    <path android:fillColor="#10B981" android:pathData="M90,34 L132,50 V84 C132,110 112,130 90,140 C68,130 48,110 48,84 V50 Z" />
+    <path android:fillColor="#090D16" android:pathData="M90,44 L122,56 V84 C122,104 106,120 90,128 C74,120 58,104 58,84 V56 Z" />
+    <path android:fillColor="#34D399" android:pathData="M93,54 L72,88 H89 L84,116 L110,80 H92 Z" />
+    <!-- Minimalist vector bars symbolizing Turbo LAN Streams -->
+    <path android:fillColor="#10B981" android:pathData="M155,66 h115 v12 h-115 z" />
+    <path android:fillColor="#34D399" android:pathData="M155,88 h88 v10 h-88 z" />
+    <path android:fillColor="#38BDF8" android:pathData="M155,108 h62 v8 h-62 z" />
+</vector>

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0F172A"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="10dp">
+
+    <TextView
+        android:id="@+id/widget_title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1.1"
+        android:text="SecureDrop"
+        android:textColor="#34D399"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_send"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_marginEnd="6dp"
+        android:backgroundTint="#10B981"
+        android:minWidth="56dp"
+        android:paddingHorizontal="10dp"
+        android:text="Send"
+        android:textAllCaps="false"
+        android:textColor="#03140E"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_receive"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_marginEnd="6dp"
+        android:backgroundTint="#1E293B"
+        android:minWidth="56dp"
+        android:paddingHorizontal="10dp"
+        android:text="PIN"
+        android:textAllCaps="false"
+        android:textColor="#38BDF8"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_kiosk"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:backgroundTint="#1E293B"
+        android:minWidth="56dp"
+        android:paddingHorizontal="10dp"
+        android:text="Host"
+        android:textAllCaps="false"
+        android:textColor="#F59E0B"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+</LinearLayout>
